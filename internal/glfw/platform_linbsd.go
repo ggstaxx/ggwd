@@ -88,8 +88,10 @@ func platformInit() error {
 				return nil
 			}
 			if hasX11 {
-				// Clean up any partial Wayland state before falling back to X11.
+				// Clean up any partial Wayland state (including monitors discovered before failure)
+				// before falling back to X11.
 				_ = wlPlatformTerminate()
+				_glfw.monitors = nil
 				x11Err := x11PlatformInit()
 				if x11Err == nil {
 					activePlatform = PlatformX11

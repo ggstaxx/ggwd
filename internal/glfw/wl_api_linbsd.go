@@ -217,7 +217,11 @@ func wlFloat64ToFixed(v float64) int32 {
 	return int32(math.Round(v * 256.0))
 }
 
-// wlCString returns a NUL-terminated byte slice for s.
+// wlCString returns a heap-allocated NUL-terminated byte slice for s.
+// Disabling inlining guarantees the returned slice escapes to the heap so its
+// backing address cannot move on goroutine stack growth while passed as uintptr.
+//
+//go:noinline
 func wlCString(s string) []byte {
 	b := make([]byte, len(s)+1)
 	copy(b, s)

@@ -92,6 +92,9 @@ func pollMonitorsX11() error {
 	randr := &_glfw.platformWindow.randr
 
 	srPtr := randr.GetScreenResourcesCurrent(display, _glfw.platformWindow.root)
+	if srPtr == 0 {
+		return nil
+	}
 	defer randr.FreeScreenResources(srPtr)
 	sr := (*_XRRScreenResources)(unsafe.Pointer(srPtr))
 
@@ -223,6 +226,9 @@ func setVideoModeX11(monitor *Monitor, desired *VidMode) error {
 	}
 
 	srPtr := randr.GetScreenResourcesCurrent(display, _glfw.platformWindow.root)
+	if srPtr == 0 {
+		return nil
+	}
 	defer randr.FreeScreenResources(srPtr)
 	sr := (*_XRRScreenResources)(unsafe.Pointer(srPtr))
 
@@ -290,6 +296,9 @@ func restoreVideoModeX11(monitor *Monitor) {
 	randr := &_glfw.platformWindow.randr
 
 	srPtr := randr.GetScreenResourcesCurrent(display, _glfw.platformWindow.root)
+	if srPtr == 0 {
+		return
+	}
 	defer randr.FreeScreenResources(srPtr)
 
 	ciPtr := getCrtcInfoX11(srPtr, monitor.platform.crtc)
@@ -329,6 +338,9 @@ func (m *Monitor) x11GetMonitorPos() (xpos, ypos int, ok bool) {
 	randr := &_glfw.platformWindow.randr
 
 	srPtr := randr.GetScreenResourcesCurrent(display, _glfw.platformWindow.root)
+	if srPtr == 0 {
+		return 0, 0, false
+	}
 	defer randr.FreeScreenResources(srPtr)
 
 	ciPtr := getCrtcInfoX11(srPtr, m.platform.crtc)
@@ -362,26 +374,28 @@ func (m *Monitor) x11GetMonitorWorkarea() (xpos, ypos, width, height int) {
 		randr := &_glfw.platformWindow.randr
 
 		srPtr := randr.GetScreenResourcesCurrent(display, _glfw.platformWindow.root)
-		defer randr.FreeScreenResources(srPtr)
-		sr := (*_XRRScreenResources)(unsafe.Pointer(srPtr))
+		if srPtr != 0 {
+			defer randr.FreeScreenResources(srPtr)
+			sr := (*_XRRScreenResources)(unsafe.Pointer(srPtr))
 
-		if ciPtr := getCrtcInfoX11(srPtr, m.platform.crtc); ciPtr != 0 {
-			defer randr.FreeCrtcInfo(ciPtr)
-			ci := (*_XRRCrtcInfo)(unsafe.Pointer(ciPtr))
+			if ciPtr := getCrtcInfoX11(srPtr, m.platform.crtc); ciPtr != 0 {
+				defer randr.FreeCrtcInfo(ciPtr)
+				ci := (*_XRRCrtcInfo)(unsafe.Pointer(ciPtr))
 
-			// mi can be nil if the monitor has been disconnected.
-			if mi := getModeInfo(sr, ci.Mode); mi != nil {
-				areaX = ci.X
-				areaY = ci.Y
+				// mi can be nil if the monitor has been disconnected.
+				if mi := getModeInfo(sr, ci.Mode); mi != nil {
+					areaX = ci.X
+					areaY = ci.Y
 
-				if ci.Rotation == _RR_Rotate_90 || ci.Rotation == _RR_Rotate_270 {
-					areaWidth = int32(mi.Height)
-					areaHeight = int32(mi.Width)
-				} else {
-					areaWidth = int32(mi.Width)
-					areaHeight = int32(mi.Height)
+					if ci.Rotation == _RR_Rotate_90 || ci.Rotation == _RR_Rotate_270 {
+						areaWidth = int32(mi.Height)
+						areaHeight = int32(mi.Width)
+					} else {
+						areaWidth = int32(mi.Width)
+						areaHeight = int32(mi.Height)
+					}
+					areaFromCrtc = true
 				}
-				areaFromCrtc = true
 			}
 		}
 	}
@@ -453,6 +467,9 @@ func (m *Monitor) x11AppendVideoModes(monitors []*VidMode) ([]*VidMode, error) {
 	randr := &_glfw.platformWindow.randr
 
 	srPtr := randr.GetScreenResourcesCurrent(display, _glfw.platformWindow.root)
+	if srPtr == 0 {
+		return result, nil
+	}
 	defer randr.FreeScreenResources(srPtr)
 	sr := (*_XRRScreenResources)(unsafe.Pointer(srPtr))
 
@@ -517,6 +534,9 @@ func (m *Monitor) x11GetVideoMode() *VidMode {
 	randr := &_glfw.platformWindow.randr
 
 	srPtr := randr.GetScreenResourcesCurrent(display, _glfw.platformWindow.root)
+	if srPtr == 0 {
+		return &mode
+	}
 	defer randr.FreeScreenResources(srPtr)
 	sr := (*_XRRScreenResources)(unsafe.Pointer(srPtr))
 

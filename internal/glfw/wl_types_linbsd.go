@@ -134,6 +134,8 @@ type wlIMEState struct {
 	sentAfter         string
 	hasSentRect       bool
 	sentRect          [4]int32
+	resyncPending     bool
+	resyncSerial      uint32
 }
 
 // wlCompletedDrop carries the asynchronously read payload of a Wayland DnD drop

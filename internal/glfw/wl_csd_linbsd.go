@@ -190,6 +190,16 @@ func wlCSDHitTest(kind wlSurfaceKind, width, height int, x, y float64, resizable
 		return wlCSDHitResult{kind: wlCSDHitMinimize, button: wlCSDButtonMinimize}
 
 	case wlSurfaceCSDTitlebar:
+		layout := wlCalcCSDButtonLayout(width, resizable, wmCaps)
+		if layout.hasClose && layout.closeRect.contains(x, y) {
+			return wlCSDHitResult{kind: wlCSDHitClose, button: wlCSDButtonClose}
+		}
+		if layout.hasMaximize && layout.maxRect.contains(x, y) {
+			return wlCSDHitResult{kind: wlCSDHitMaximize, button: wlCSDButtonMaximize}
+		}
+		if layout.hasMinimize && layout.minRect.contains(x, y) {
+			return wlCSDHitResult{kind: wlCSDHitMinimize, button: wlCSDButtonMinimize}
+		}
 		if canResize {
 			if y < wlCSDResizeBorder {
 				edge := xdgToplevelResizeEdgeTop
@@ -206,17 +216,6 @@ func wlCSDHitTest(kind wlSurfaceKind, width, height int, x, y float64, resizable
 			if x >= float64(width-wlCSDResizeBorder) {
 				return wlCSDHitResult{kind: wlCSDHitResize, resizeEdge: xdgToplevelResizeEdgeRight}
 			}
-		}
-
-		layout := wlCalcCSDButtonLayout(width, resizable, wmCaps)
-		if layout.hasClose && layout.closeRect.contains(x, y) {
-			return wlCSDHitResult{kind: wlCSDHitClose, button: wlCSDButtonClose}
-		}
-		if layout.hasMaximize && layout.maxRect.contains(x, y) {
-			return wlCSDHitResult{kind: wlCSDHitMaximize, button: wlCSDButtonMaximize}
-		}
-		if layout.hasMinimize && layout.minRect.contains(x, y) {
-			return wlCSDHitResult{kind: wlCSDHitMinimize, button: wlCSDButtonMinimize}
 		}
 		return wlCSDHitResult{kind: wlCSDHitTitlebar}
 	}

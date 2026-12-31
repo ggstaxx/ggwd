@@ -214,7 +214,6 @@ func initGLX() error {
 	if err != nil {
 		return fmt.Errorf("glfw: glx: failed to load GLX: %w", APIUnavailable)
 	}
-	glx.handle = handle
 
 	registerRequired := func(fptr any, name string) bool {
 		sym, err := purego.Dlsym(handle, name)
@@ -260,6 +259,8 @@ func initGLX() error {
 	if glx.major == 1 && glx.minor < 3 {
 		return fmt.Errorf("glfw: glx: GLX version 1.3 is required: %w", APIUnavailable)
 	}
+
+	glx.handle = handle
 
 	if extensionSupportedGLX("GLX_EXT_swap_control") {
 		if proc := getProcAddressGLX("glXSwapIntervalEXT"); proc != 0 {

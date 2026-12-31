@@ -460,47 +460,58 @@ func createKeyTables() {
 		// current keyboard layout
 
 		descPtr := xkbGetMap(_glfw.platformWindow.display, 0, _XkbUseCoreKbd)
-		xkbGetNames(_glfw.platformWindow.display, _XkbKeyNamesMask|_XkbKeyAliasesMask, descPtr)
+		if descPtr != 0 {
+			xkbGetNames(_glfw.platformWindow.display, _XkbKeyNamesMask|_XkbKeyAliasesMask, descPtr)
 
-		desc := (*_XkbDescRec)(unsafe.Pointer(descPtr))
-		scancodeMin = int32(desc.MinKeyCode)
-		scancodeMax = int32(desc.MaxKeyCode)
+			desc := (*_XkbDescRec)(unsafe.Pointer(descPtr))
+			scancodeMin = int32(desc.MinKeyCode)
+			scancodeMax = int32(desc.MaxKeyCode)
 
-		names := (*_XkbNamesRec)(unsafe.Pointer(desc.Names))
-		keyNames := unsafe.Slice((*_XkbKeyNameRec)(unsafe.Pointer(names.Keys)), int(scancodeMax)+1)
-		keyAliases := unsafe.Slice((*_XkbKeyAliasRec)(unsafe.Pointer(names.KeyAliases)), int(names.NumKeyAliases))
+			if desc.Names != 0 {
+				names := (*_XkbNamesRec)(unsafe.Pointer(desc.Names))
+				if names.Keys != 0 {
+					keyNames := unsafe.Slice((*_XkbKeyNameRec)(unsafe.Pointer(names.Keys)), int(scancodeMax)+1)
+					var keyAliases []_XkbKeyAliasRec
+					if names.KeyAliases != 0 && names.NumKeyAliases > 0 {
+						keyAliases = unsafe.Slice((*_XkbKeyAliasRec)(unsafe.Pointer(names.KeyAliases)), int(names.NumKeyAliases))
+					}
 
-		// Find the X11 key code -> GLFW key code mapping
-		for scancode := scancodeMin; scancode <= scancodeMax; scancode++ {
-			key := KeyUnknown
+					// Find the X11 key code -> GLFW key code mapping
+					for scancode := scancodeMin; scancode <= scancodeMax; scancode++ {
+						key := KeyUnknown
 
-			// Map the key name to a GLFW key code. Note: We use the US
-			// keyboard layout. Because function keys aren't mapped correctly
-			// when using traditional KeySym translations, they are mapped
-			// here instead.
-			if k, ok := keymap[keyNameString(keyNames[scancode].Name)]; ok {
-				key = k
+						// Map the key name to a GLFW key code. Note: We use the US
+						// keyboard layout. Because function keys aren't mapped correctly
+						// when using traditional KeySym translations, they are mapped
+						// here instead.
+						if k, ok := keymap[keyNameString(keyNames[scancode].Name)]; ok {
+							key = k
+						}
+
+						// Fall back to key aliases in case the key name did not match
+						for i := range keyAliases {
+							if key != KeyUnknown {
+								break
+							}
+							if keyAliases[i].Real != keyNames[scancode].Name {
+								continue
+							}
+							if k, ok := keymap[keyNameString(keyAliases[i].Alias)]; ok {
+								key = k
+								break
+							}
+						}
+
+						_glfw.platformWindow.keycodes[scancode] = key
+					}
+				}
 			}
 
-			// Fall back to key aliases in case the key name did not match
-			for i := range keyAliases {
-				if key != KeyUnknown {
-					break
-				}
-				if keyAliases[i].Real != keyNames[scancode].Name {
-					continue
-				}
-				if k, ok := keymap[keyNameString(keyAliases[i].Alias)]; ok {
-					key = k
-					break
-				}
-			}
-
-			_glfw.platformWindow.keycodes[scancode] = key
+			xkbFreeNames(descPtr, _XkbKeyNamesMask, true)
+			xkbFreeKeyboard(descPtr, 0, true)
+		} else {
+			xDisplayKeycodes(_glfw.platformWindow.display, &scancodeMin, &scancodeMax)
 		}
-
-		xkbFreeNames(descPtr, _XkbKeyNamesMask, true)
-		xkbFreeKeyboard(descPtr, 0, true)
 	} else {
 		xDisplayKeycodes(_glfw.platformWindow.display, &scancodeMin, &scancodeMax)
 	}
@@ -510,6 +521,12 @@ func createKeyTables() {
 		_KeyCode(scancodeMin),
 		scancodeMax-scancodeMin+1,
 		&width)
+	if keysymsPtr == 0 || width <= 0 {
+		if keysymsPtr != 0 {
+			xFree(keysymsPtr)
+		}
+		return
+	}
 	defer xFree(keysymsPtr)
 
 	keysyms := unsafe.Slice((*_KeySym)(unsafe.Pointer(keysymsPtr)), int(scancodeMax-scancodeMin+1)*int(width))
@@ -713,14 +730,16 @@ func initExtensions() error {
 	if _glfw.platformWindow.randr.available {
 		randr := &_glfw.platformWindow.randr
 		sr := randr.GetScreenResourcesCurrent(display, _glfw.platformWindow.root)
-
-		if (*_XRRScreenResources)(unsafe.Pointer(sr)).Ncrtc == 0 {
-			// A system without CRTCs is likely a system with broken RandR
-			// Disable the RandR monitor path and fall back to core functions
+		if sr == 0 {
 			randr.monitorBroken = true
+		} else {
+			if (*_XRRScreenResources)(unsafe.Pointer(sr)).Ncrtc == 0 {
+				// A system without CRTCs is likely a system with broken RandR
+				// Disable the RandR monitor path and fall back to core functions
+				randr.monitorBroken = true
+			}
+			randr.FreeScreenResources(sr)
 		}
-
-		randr.FreeScreenResources(sr)
 	}
 
 	if _glfw.platformWindow.randr.available && !_glfw.platformWindow.randr.monitorBroken {
@@ -1066,9 +1085,13 @@ func createHelperWindow() _XID {
 
 // createEmptyEventPipe creates the pipe for empty events.
 func createEmptyEventPipe() error {
-	if err := unix.Pipe2(_glfw.platformWindow.emptyEventPipe[:], unix.O_NONBLOCK|unix.O_CLOEXEC); err != nil {
+	var fds [2]int
+	if err := unix.Pipe2(fds[:], unix.O_NONBLOCK|unix.O_CLOEXEC); err != nil {
 		return fmt.Errorf("glfw: x11: failed to create empty event pipe: %v: %w", err, PlatformError)
 	}
+	x11EmptyPipeMu.Lock()
+	_glfw.platformWindow.emptyEventPipe = fds
+	x11EmptyPipeMu.Unlock()
 	return nil
 }
 
@@ -1175,6 +1198,7 @@ func x11PlatformInit() error {
 		return fmt.Errorf("glfw: x11: the DISPLAY environment variable is missing: %w", PlatformError)
 	}
 
+	_glfw.platformWindow.emptyEventPipe = [2]int{-1, -1}
 	_glfw.platformWindow.screen = int(xDefaultScreen(_glfw.platformWindow.display))
 	_glfw.platformWindow.root = xRootWindow(_glfw.platformWindow.display, int32(_glfw.platformWindow.screen))
 	_glfw.platformWindow.windowsByXID = map[_XID]*Window{}
@@ -1292,9 +1316,17 @@ func x11PlatformTerminate() error {
 	terminateEGL()
 	terminateGLX()
 
-	// Keep the empty event pipe open. PostEmptyEvent is concurrent safe and can write to the
-	// pipe even after the termination, and a closed file descriptor might be reused by then.
-	// The pipe is non-blocking, so a write with no reader is harmless, and the process exit
-	// reclaims the file descriptors.
+	// Close the empty event pipe safely under x11EmptyPipeMu so concurrent PostEmptyEvent calls
+	// cannot race or write to recycled file descriptors (including fd 0).
+	x11EmptyPipeMu.Lock()
+	fds := _glfw.platformWindow.emptyEventPipe
+	_glfw.platformWindow.emptyEventPipe = [2]int{-1, -1}
+	x11EmptyPipeMu.Unlock()
+	if fds[0] >= 0 {
+		_ = unix.Close(fds[0])
+	}
+	if fds[1] >= 0 {
+		_ = unix.Close(fds[1])
+	}
 	return nil
 }

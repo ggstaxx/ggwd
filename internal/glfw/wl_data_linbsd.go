@@ -220,6 +220,23 @@ func wlHandleDataDeviceEvent(proxy uintptr, opcode uint32, args []wlArg) {
 			return
 		}
 		offer := args[0].Object()
+		// Another client (or the compositor clearing selection) took ownership, or our own
+		// set_selection was ignored without sending cancelled; drop stale local ownership
+		// unless this offer corresponds to our current source.
+		if data.selectionSource != 0 && offer != 0 {
+			// External offer supersedes any unconfirmed local selectionSource.
+			if old := data.selectionSource; old != 0 {
+				delete(data.sourcePayloads, old)
+				wlDataSourceDestroyReq(old)
+				data.selectionSource = 0
+			}
+		} else if offer == 0 && data.selectionSource != 0 {
+			if old := data.selectionSource; old != 0 {
+				delete(data.sourcePayloads, old)
+				wlDataSourceDestroyReq(old)
+				data.selectionSource = 0
+			}
+		}
 		if data.selectionOffer != 0 && data.selectionOffer != offer {
 			wlDataOfferDestroyReq(data.selectionOffer)
 			delete(data.offerMIMEs, data.selectionOffer)

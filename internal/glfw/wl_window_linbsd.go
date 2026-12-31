@@ -459,7 +459,6 @@ func (w *Window) wlHandleSurfaceEvent(proxy uintptr, opcode uint32, args []wlArg
 		}
 		factor := args[0].Int32()
 		if factor > 0 && w.platform.wl.fractionalScale120 == 0 {
-			w.platform.wl.bufferScale = factor
 			w.wlUpdateScale(float64(factor))
 		}
 	}
@@ -1334,6 +1333,10 @@ func (w *Window) wlSetWindowResizable(enabled bool) error {
 		if w.platform.wl.csd.enabled {
 			wlUpdateWindowCSD(w)
 		}
+		if w.platform.wl.surface != 0 {
+			wlSurfaceCommitReq(w.platform.wl.surface)
+		}
+		w.inputWindowDamage()
 		if _glfw.platformWindow.wl.display != 0 {
 			wlDisplayFlush(_glfw.platformWindow.wl.display)
 		}
@@ -1344,7 +1347,8 @@ func (w *Window) wlSetWindowResizable(enabled bool) error {
 func (w *Window) wlSetWindowDecorated(enabled bool) error {
 	if w.platform.wl.xdgDecoration != 0 {
 		if enabled {
-			w.platform.wl.serverDecorated = true
+			// Request server-side decoration; wait for zxdg_toplevel_decoration_v1.configure
+			// before tearing down CSD so compositors that enforce CSD do not lose all chrome.
 			zxdgToplevelDecorationSetModeReq(w.platform.wl.xdgDecoration, zxdgToplevelDecorationModeServerSide)
 		} else {
 			w.platform.wl.serverDecorated = false
@@ -1357,6 +1361,10 @@ func (w *Window) wlSetWindowDecorated(enabled bool) error {
 	if w.platform.wl.mapped.Load() {
 		wlUpdateWindowCSD(w)
 		w.wlApplySizeLimits()
+		if w.platform.wl.surface != 0 {
+			wlSurfaceCommitReq(w.platform.wl.surface)
+		}
+		w.inputWindowDamage()
 		if _glfw.platformWindow.wl.display != 0 {
 			wlDisplayFlush(_glfw.platformWindow.wl.display)
 		}
@@ -1428,6 +1436,7 @@ func (w *Window) wlStartDrag() {
 	if !ok {
 		return
 	}
+	w.wlCancelMousePress()
 	xdgToplevelMoveReq(w.platform.wl.xdgToplevel, seat, serial)
 	if _glfw.platformWindow.wl.display != 0 {
 		wlDisplayFlush(_glfw.platformWindow.wl.display)

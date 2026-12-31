@@ -300,17 +300,18 @@ func wlIMEApplyDone(ime *wlIMEState, serial uint32) (resync bool) {
 
 	// 2 & 3. Apply delete_surrounding_text and/or commit_string.
 	if hasDelete || hasCommit {
+		before, after := w.native.before, w.native.after
 		start, end := 0, 0
-		lo, hi := len(w.native.before), 0
+		lo, hi := len(before), 0
 		hasEffectiveDelete := false
 		var replacedText string
 		if hasDelete {
-			lo, hi = wlSnapDeleteSurrounding(w.native.before, w.native.after, delBefore, delAfter)
-			start = -(len(w.native.before) - lo)
+			lo, hi = wlSnapDeleteSurrounding(before, after, delBefore, delAfter)
+			start = -(len(before) - lo)
 			end = hi
 			hasEffectiveDelete = start != 0 || end != 0
 			if hasEffectiveDelete {
-				replacedText = w.native.before[lo:] + w.native.after[:hi]
+				replacedText = before[lo:] + after[:hi]
 			}
 		}
 
@@ -328,12 +329,15 @@ func wlIMEApplyDone(ime *wlIMEState, serial uint32) (resync bool) {
 			w.inputText(commit, true)
 		}
 
-		// Keep surrounding-text cache synchronized with applied edits.
-		if hasEffectiveDelete {
-			w.native.before = w.native.before[:lo] + commit
-			w.native.after = w.native.after[hi:]
-		} else {
-			w.native.before += commit
+		// Keep surrounding-text cache synchronized with applied edits unless a callback
+		// synchronously replaced the surrounding context.
+		if w.native.before == before && w.native.after == after {
+			if hasEffectiveDelete {
+				w.native.before = before[:lo] + commit
+				w.native.after = after[hi:]
+			} else {
+				w.native.before = before + commit
+			}
 		}
 		ime.sentBefore, ime.sentAfter = w.native.before, w.native.after
 		ime.hasSentContext = true
@@ -423,11 +427,16 @@ func wlHandleTextInputEvent(proxy uintptr, opcode uint32, args []wlArg) {
 			return
 		}
 		serial := args[0].Uint32()
+		if serial == ime.serial || (ime.resyncPending && serial >= ime.resyncSerial) {
+			ime.resyncPending = false
+		}
 		resync := wlIMEApplyDone(ime, serial)
-		if resync && ime.textInput != 0 && ime.focusedWindow != nil {
+		if resync && !ime.resyncPending && ime.textInput != 0 && ime.focusedWindow != nil {
 			wlIMESendRectAndContext(ime, ime.focusedWindow)
 			zwpTextInputCommitReq(ime.textInput)
 			ime.serial++
+			ime.resyncPending = true
+			ime.resyncSerial = ime.serial
 		}
 	}
 }

@@ -18,6 +18,7 @@ import (
 
 const (
 	_EGL_PLATFORM_WAYLAND_KHR = 0x31D8
+	_EGL_PLATFORM_X11_KHR     = 0x31D5
 	_EGL_PRESENT_OPAQUE_EXT   = 0x31DF
 	_EGL_HEIGHT               = 0x3056
 	_EGL_WIDTH                = 0x3057
@@ -422,7 +423,18 @@ func initEGL() error {
 			egl.display = egl.GetDisplay(wlDisp)
 		}
 	} else {
-		egl.display = egl.GetDisplay(_glfw.platformWindow.display)
+		x11Disp := _glfw.platformWindow.display
+		if eglGetPlatformDisplay != nil {
+			attribs := []uintptr{_EGL_NONE}
+			egl.display = eglGetPlatformDisplay(_EGL_PLATFORM_X11_KHR, x11Disp, &attribs[0])
+		}
+		if egl.display == _EGL_NO_DISPLAY && egl.EXT_platform_base && egl.GetPlatformDisplayEXT != nil {
+			attribs := []int32{_EGL_NONE}
+			egl.display = egl.GetPlatformDisplayEXT(_EGL_PLATFORM_X11_KHR, x11Disp, &attribs[0])
+		}
+		if egl.display == _EGL_NO_DISPLAY {
+			egl.display = egl.GetDisplay(x11Disp)
+		}
 	}
 
 	if egl.display == _EGL_NO_DISPLAY {

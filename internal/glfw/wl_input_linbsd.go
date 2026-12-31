@@ -668,6 +668,10 @@ func wlHandlePointerEvent(proxy uintptr, opcode uint32, args []wlArg) {
 
 		w.inputCursorEnter(true)
 		if w.cursorMode == CursorDisabled {
+			if wl.disabledCursorWindow != nil && wl.disabledCursorWindow != w {
+				wlDisablePointerLock()
+			}
+			wl.disabledCursorWindow = w
 			wlEnablePointerLock(w)
 		} else {
 			w.inputCursorPos(px, py, seat.xkbMods)
@@ -965,6 +969,9 @@ func (w *Window) wlSetCursorPos(xpos, ypos float64) error { return nil }
 func (w *Window) wlSetCursorMode(mode int) error {
 	wl := &_glfw.platformWindow.wl
 	if mode == CursorDisabled {
+		if wl.disabledCursorWindow != nil && wl.disabledCursorWindow != w {
+			wlDisablePointerLock()
+		}
 		wl.disabledCursorWindow = w
 		wlEnablePointerLock(w)
 	} else {
@@ -1219,13 +1226,14 @@ func wlEnsureCursorTheme(intScale int32) uintptr {
 	}
 
 	var namePtr uintptr
-	var nameBuf []byte
+	var pinner runtime.Pinner
+	defer pinner.Unpin()
 	if themeName != "" {
-		nameBuf = wlCString(themeName)
+		nameBuf := wlCString(themeName)
+		pinner.Pin(&nameBuf[0])
 		namePtr = uintptr(unsafe.Pointer(&nameBuf[0]))
 	}
 	theme := wlCursorThemeLoad(namePtr, targetSize, _glfw.platformWindow.wl.shm)
-	runtime.KeepAlive(nameBuf)
 	if theme != 0 {
 		seat.cursorTheme = theme
 		seat.cursorThemeSize = targetSize
@@ -1442,8 +1450,10 @@ func wlHandleKeyboardEvent(proxy uintptr, opcode uint32, args []wlArg) {
 		} else {
 			nulCopy := make([]byte, len(data)+1)
 			copy(nulCopy, data)
+			var pinner runtime.Pinner
+			pinner.Pin(&nulCopy[0])
 			keymap = xkbKeymapNewFromString(seat.xkbContext, uintptr(unsafe.Pointer(&nulCopy[0])), xkbKeymapFormatTextV1, xkbKeymapCompileNoFlags)
-			runtime.KeepAlive(nulCopy)
+			pinner.Unpin()
 		}
 		if keymap == 0 {
 			return
@@ -1502,6 +1512,11 @@ func wlHandleKeyboardEvent(proxy uintptr, opcode uint32, args []wlArg) {
 			wlOnWindowFocusChanged(w, true)
 		}
 		if w.cursorMode == CursorDisabled {
+			wl := &_glfw.platformWindow.wl
+			if wl.disabledCursorWindow != nil && wl.disabledCursorWindow != w {
+				wlDisablePointerLock()
+			}
+			wl.disabledCursorWindow = w
 			wlEnablePointerLock(w)
 		}
 

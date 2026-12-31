@@ -17,6 +17,7 @@
 package glfw
 
 import (
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -193,6 +194,13 @@ func inputMethodDestroyCallback(im uintptr, clientData uintptr, callData uintptr
 		w.platform.ic = 0
 		w.platform.spotLocationPending = false
 		w.platform.spotLocationSent = false
+		w.platform.preeditText = nil
+		w.platform.preeditFeedback = nil
+		w.platform.preeditCaret = 0
+		w.platform.discardedText = ""
+		if w.native.composing {
+			w.inputComposition("", 0, 0, true)
+		}
 	}
 	return 0
 }
@@ -745,7 +753,16 @@ func (w *Window) x11SetTextInputRect() {
 		return
 	}
 	r := w.native.textRect
-	w.platform.spotLocation = _XPoint{X: int16(r[0]), Y: int16(r[1] + r[3])}
+	clamp16 := func(v float64) int16 {
+		if v < math.MinInt16 {
+			return math.MinInt16
+		}
+		if v > math.MaxInt16 {
+			return math.MaxInt16
+		}
+		return int16(v)
+	}
+	w.platform.spotLocation = _XPoint{X: clamp16(r[0]), Y: clamp16(r[1] + r[3])}
 	w.platform.spotLocationPending = !w.platform.spotLocationSent ||
 		w.platform.sentSpotLocation != w.platform.spotLocation
 	if w.canFlushSpotLocation() {

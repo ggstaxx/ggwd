@@ -14,6 +14,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -51,7 +52,15 @@ func waitForData(fds []unix.PollFd, timeout *float64) bool {
 		if timeout != nil {
 			base := time.Now()
 
-			milliseconds := int(*timeout * 1e3)
+			var milliseconds int
+			if *timeout <= 0 {
+				milliseconds = 0
+			} else {
+				milliseconds = int(math.Ceil(*timeout * 1e3))
+				if milliseconds < 1 {
+					milliseconds = 1
+				}
+			}
 			result, err := unix.Poll(fds, milliseconds)
 
 			*timeout -= time.Since(base).Seconds()
@@ -107,9 +116,15 @@ func waitForAnyEvent(timeout *float64) bool {
 		}
 	}
 
+	x11EmptyPipeMu.Lock()
+	emptyFD := _glfw.platformWindow.emptyEventPipe[0]
+	x11EmptyPipeMu.Unlock()
+
 	fds := []unix.PollFd{
 		{Fd: int32(xConnectionNumber(_glfw.platformWindow.display)), Events: unix.POLLIN},
-		{Fd: int32(_glfw.platformWindow.emptyEventPipe[0]), Events: unix.POLLIN},
+	}
+	if emptyFD >= 0 {
+		fds = append(fds, unix.PollFd{Fd: int32(emptyFD), Events: unix.POLLIN})
 	}
 
 	for xPending(_glfw.platformWindow.display) == 0 {
@@ -127,26 +142,42 @@ func waitForAnyEvent(timeout *float64) bool {
 	return true
 }
 
+var x11EmptyPipeMu sync.Mutex
+
 // writeEmptyEvent writes a byte to the empty event pipe.
 func writeEmptyEvent() {
+	x11EmptyPipeMu.Lock()
+	fd := _glfw.platformWindow.emptyEventPipe[1]
+	if fd < 0 {
+		x11EmptyPipeMu.Unlock()
+		return
+	}
+	b := []byte{0}
 	for {
-		b := []byte{0}
-		result, err := unix.Write(_glfw.platformWindow.emptyEventPipe[1], b)
+		result, err := unix.Write(fd, b)
 		if result == 1 || err != unix.EINTR {
 			break
 		}
 	}
+	x11EmptyPipeMu.Unlock()
 }
 
 // drainEmptyEvents drains available data from the empty event pipe.
 func drainEmptyEvents() {
+	x11EmptyPipeMu.Lock()
+	fd := _glfw.platformWindow.emptyEventPipe[0]
+	if fd < 0 {
+		x11EmptyPipeMu.Unlock()
+		return
+	}
+	var dummy [64]byte
 	for {
-		dummy := make([]byte, 64)
-		_, err := unix.Read(_glfw.platformWindow.emptyEventPipe[0], dummy)
-		if err != nil && err != unix.EINTR {
+		n, err := unix.Read(fd, dummy[:])
+		if n == 0 || (err != nil && err != unix.EINTR) {
 			break
 		}
 	}
+	x11EmptyPipeMu.Unlock()
 }
 
 // waitForVisibilityNotify waits until a VisibilityNotify event arrives for
@@ -522,25 +553,31 @@ func enableRawMouseMotion(window *Window) {
 	mask := make([]byte, xiMaskLen(_XI_RawMotion))
 	xiSetMask(mask, _XI_RawMotion)
 
+	var pinner runtime.Pinner
+	pinner.Pin(&mask[0])
+	defer pinner.Unpin()
+
 	em := _XIEventMask{
 		Deviceid: _XIAllMasterDevices,
 		MaskLen:  int32(len(mask)),
 		Mask:     uintptr(unsafe.Pointer(&mask[0])),
 	}
 	_glfw.platformWindow.xi.SelectEvents(_glfw.platformWindow.display, _glfw.platformWindow.root, &em, 1)
-	runtime.KeepAlive(mask)
 }
 
 func disableRawMouseMotion(window *Window) {
 	mask := make([]byte, 1)
 
+	var pinner runtime.Pinner
+	pinner.Pin(&mask[0])
+	defer pinner.Unpin()
+
 	em := _XIEventMask{
 		Deviceid: _XIAllMasterDevices,
 		MaskLen:  int32(len(mask)),
 		Mask:     uintptr(unsafe.Pointer(&mask[0])),
 	}
 	_glfw.platformWindow.xi.SelectEvents(_glfw.platformWindow.display, _glfw.platformWindow.root, &em, 1)
-	runtime.KeepAlive(mask)
 }
 
 // disableCursor applies disabled cursor mode to a focused window.
@@ -774,14 +811,16 @@ func createNativeWindow(window *Window, wndconfig *wndconfig, visual uintptr, de
 
 		nameBytes := append([]byte(name), 0)
 		classBytes := append([]byte(class), 0)
+		var pinner runtime.Pinner
+		pinner.Pin(&nameBytes[0])
+		pinner.Pin(&classBytes[0])
 		hint := _XClassHint{
 			ResName:  uintptr(unsafe.Pointer(&nameBytes[0])),
 			ResClass: uintptr(unsafe.Pointer(&classBytes[0])),
 		}
 
 		xSetClassHint(_glfw.platformWindow.display, window.platform.handle, &hint)
-		runtime.KeepAlive(nameBytes)
-		runtime.KeepAlive(classBytes)
+		pinner.Unpin()
 	}
 
 	// Announce support for Xdnd (drag and drop)
@@ -938,6 +977,9 @@ func writeTargetToProperty(request *_XSelectionRequestEvent) _Atom {
 func handleSelectionRequest(event *_XEvent) {
 	request := event.xselectionrequest()
 
+	grabErrorHandlerX11()
+	defer releaseErrorHandlerX11()
+
 	var reply _XEvent
 	selection := reply.xselection()
 	selection.Type = _SelectionNotify
@@ -989,12 +1031,19 @@ func getSelectionString(selection _Atom) (string, error) {
 			_glfw.platformWindow.helperWindowHandle,
 			_CurrentTime)
 
-		for !xCheckTypedWindowEvent(_glfw.platformWindow.display,
-			_glfw.platformWindow.helperWindowHandle,
-			_SelectionNotify,
-			&notification) {
-			if !waitForX11Event(&timeout) {
-				return "", fmt.Errorf("glfw: x11: the owner of the selection did not answer: %w", PlatformError)
+		for {
+			if !xCheckTypedWindowEvent(_glfw.platformWindow.display,
+				_glfw.platformWindow.helperWindowHandle,
+				_SelectionNotify,
+				&notification) {
+				if !waitForX11Event(&timeout) {
+					return "", fmt.Errorf("glfw: x11: the owner of the selection did not answer: %w", PlatformError)
+				}
+				continue
+			}
+			sel := notification.xselection()
+			if sel.Selection == selection && sel.Target == target {
+				break
 			}
 		}
 
@@ -1003,6 +1052,7 @@ func getSelectionString(selection _Atom) (string, error) {
 		}
 
 		selPropNewValueNotification = &notification
+		defer func() { selPropNewValueNotification = nil }()
 		xCheckIfEvent(_glfw.platformWindow.display,
 			&dummy,
 			isSelPropNewValueNotifyCallback,
@@ -1013,7 +1063,7 @@ func getSelectionString(selection _Atom) (string, error) {
 		var actualFormat int32
 		var itemCount, bytesAfter _Culong
 
-		xGetWindowProperty(_glfw.platformWindow.display,
+		if xGetWindowProperty(_glfw.platformWindow.display,
 			notification.xselection().Requestor,
 			notification.xselection().Property,
 			0,
@@ -1024,19 +1074,25 @@ func getSelectionString(selection _Atom) (string, error) {
 			&actualFormat,
 			&itemCount,
 			&bytesAfter,
-			&data)
+			&data) != _Success {
+			if data != 0 {
+				xFree(data)
+			}
+			continue
+		}
 
 		if actualType == _glfw.platformWindow.INCR {
 			var str []byte
 			var received bool
 
 			for {
+				chunkTimeout := selectionTimeout
 				answered := true
 				for answered && !xCheckIfEvent(_glfw.platformWindow.display,
 					&dummy,
 					isSelPropNewValueNotifyCallback,
 					0) {
-					answered = waitForX11Event(&timeout)
+					answered = waitForX11Event(&chunkTimeout)
 				}
 				if !answered {
 					break
@@ -1044,8 +1100,9 @@ func getSelectionString(selection _Atom) (string, error) {
 
 				if data != 0 {
 					xFree(data)
+					data = 0
 				}
-				xGetWindowProperty(_glfw.platformWindow.display,
+				if xGetWindowProperty(_glfw.platformWindow.display,
 					notification.xselection().Requestor,
 					notification.xselection().Property,
 					0,
@@ -1056,11 +1113,13 @@ func getSelectionString(selection _Atom) (string, error) {
 					&actualFormat,
 					&itemCount,
 					&bytesAfter,
-					&data)
+					&data) != _Success {
+					break
+				}
 
 				// An owner may send what it holds, such as an image, in its
 				// own type, which is not text.
-				if itemCount != 0 && actualType == target {
+				if itemCount != 0 && actualType == target && data != 0 {
 					received = true
 					str = append(str, goString(data)...)
 				}
@@ -1078,7 +1137,7 @@ func getSelectionString(selection _Atom) (string, error) {
 					break
 				}
 			}
-		} else if actualType == target {
+		} else if actualType == target && data != 0 {
 			if target == _XA_STRING {
 				*selectionString = convertLatin1toUTF8(goString(data))
 			} else {
@@ -1089,7 +1148,9 @@ func getSelectionString(selection _Atom) (string, error) {
 
 		if data != 0 {
 			xFree(data)
+			data = 0
 		}
+		selPropNewValueNotification = nil
 
 		if found {
 			break
@@ -1331,14 +1392,19 @@ func processEventWithOptions(event *_XEvent, skipFilter bool) error {
 		//       A timestamp per key is used to handle simultaneous keys
 		// NOTE: Always allow the first event for each key through
 		//       (the server never sends a timestamp of zero)
-		// NOTE: Timestamp difference is compared to handle wrap-around
-		diff := event.xkey().Time - window.platform.keyPressTimes[keycode]
-		if diff == event.xkey().Time || (diff > 0 && diff < 1<<31) {
-			if keycode != 0 {
-				window.inputKeyEx(key, keycode, Press, mods, consumedByIME)
-			}
+		// NOTE: Timestamp difference is compared as uint32 to handle 32-bit wrap-around
+		if keycode >= 0 && keycode < len(window.platform.keyPressTimes) {
+			prevTime := window.platform.keyPressTimes[keycode]
+			diff := uint32(event.xkey().Time - prevTime)
+			if prevTime == 0 || (diff > 0 && diff < 1<<31) {
+				if keycode != 0 {
+					window.inputKeyEx(key, keycode, Press, mods, consumedByIME)
+				}
 
-			window.platform.keyPressTimes[keycode] = event.xkey().Time
+				window.platform.keyPressTimes[keycode] = event.xkey().Time
+			}
+		} else if keycode != 0 {
+			window.inputKeyEx(key, keycode, Press, mods, consumedByIME)
 		}
 
 		if !window.native.ordered && hasLookup {
@@ -1911,6 +1977,7 @@ func pushSelectionToManagerX11() {
 		isSelectionEventCallback = purego.NewCallback(isSelectionEvent)
 	}
 
+	timeout := selectionTimeout
 	for {
 		var event _XEvent
 
@@ -1928,10 +1995,15 @@ func pushSelectionToManagerX11() {
 					// In either case, it means the work here is done
 					return
 				}
+
+			case _SelectionClear:
+				return
 			}
 		}
 
-		waitForX11Event(nil)
+		if !waitForX11Event(&timeout) {
+			return
+		}
 	}
 }
 
@@ -3023,6 +3095,7 @@ func (c *Cursor) x11CreateStandardCursor(shape StandardCursor) error {
 func (c *Cursor) x11DestroyCursor() error {
 	if c.platform.handle != _None {
 		xFreeCursor(_glfw.platformWindow.display, c.platform.handle)
+		c.platform.handle = _None
 	}
 	return nil
 }
