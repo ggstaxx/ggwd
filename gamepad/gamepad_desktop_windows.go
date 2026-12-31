@@ -101,7 +101,7 @@ var xinputButtons = []uint16{
 type nativeGamepadsDesktop struct {
 	dinput8API *_IDirectInput8W
 
-	origWndProc         uintptr
+	origWndProc         atomic.Uintptr
 	wndProcCallback     uintptr
 	enumDevicesCallback uintptr
 	enumObjectsCallback uintptr
@@ -150,7 +150,9 @@ func (g *nativeGamepadsDesktop) init(gamepads *gamepads) error {
 			return err
 		}
 		g.dinput8API = api
+	}
 
+	if isDInput8DLLAvailable() || isXInputDLLAvailable() {
 		if err := g.detectConnection(gamepads); err != nil {
 			return err
 		}
@@ -270,25 +272,11 @@ func (g *nativeGamepadsDesktop) dinput8EnumDevicesCallback(lpddi *_DIDEVICEINSTA
 		return _DIENUM_STOP
 	}
 
-	var findErr error
 	if gamepads.find(func(g *Gamepad) bool {
 		// A DInput device can be nil when the device is an XInput device (#3047).
-		d := g.native.(*nativeGamepadDesktop).dinputDevice
-		if d == nil {
-			return false
-		}
-		path, err := getDInputPath(d)
-		if err != nil {
-			findErr = err
-			return true
-		}
-		return path == dinputPath
+		n := g.native.(*nativeGamepadDesktop)
+		return n.dinputDevice != nil && n.dinputPath == dinputPath
 	}) != nil {
-		if findErr != nil {
-			g.err = findErr
-			device.Release()
-			return _DIENUM_STOP
-		}
 		device.Release()
 		return _DIENUM_CONTINUE
 	}
@@ -395,20 +383,28 @@ func (g *nativeGamepadsDesktop) dinput8EnumDevicesCallback(lpddi *_DIDEVICEINSTA
 }
 
 func supportsXInput(guid windows.GUID) (bool, error) {
+	var ridl []_RAWINPUTDEVICELIST
 	var count uint32
-	if r, err := _GetRawInputDeviceList(nil, &count); err != nil {
-		return false, err
-	} else if r != 0 {
-		return false, nil
+	for range 4 {
+		if r, err := _GetRawInputDeviceList(nil, &count); err != nil {
+			return false, err
+		} else if r != 0 {
+			return false, nil
+		}
+		if count == 0 {
+			return false, nil
+		}
+		ridl = make([]_RAWINPUTDEVICELIST, count)
+		if _, err := _GetRawInputDeviceList(&ridl[0], &count); err != nil {
+			if errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) {
+				continue
+			}
+			return false, err
+		}
+		break
 	}
-
-	if count == 0 {
-		return false, nil
-	}
-
-	ridl := make([]_RAWINPUTDEVICELIST, count)
-	if _, err := _GetRawInputDeviceList(&ridl[0], &count); err != nil {
-		return false, err
+	if int(count) > len(ridl) {
+		count = uint32(len(ridl))
 	}
 
 	for i := 0; i < int(count); i++ {
@@ -429,15 +425,18 @@ func supportsXInput(guid windows.GUID) (bool, error) {
 			continue
 		}
 
-		var name [256]uint16
 		// RIDI_DEVICENAME requires the buffer size in characters.
 		// https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getrawinputdeviceinfow
-		size = uint32(len(name))
-		if _, err := _GetRawInputDeviceInfoW(ridl[i].hDevice, _RIDI_DEVICENAME, unsafe.Pointer(&name[0]), &size); err != nil {
-			return false, err
+		var nameLen uint32
+		if _, err := _GetRawInputDeviceInfoW(ridl[i].hDevice, _RIDI_DEVICENAME, nil, &nameLen); err != nil || nameLen == 0 {
+			continue
+		}
+		name := make([]uint16, nameLen)
+		if _, err := _GetRawInputDeviceInfoW(ridl[i].hDevice, _RIDI_DEVICENAME, unsafe.Pointer(&name[0]), &nameLen); err != nil {
+			continue
 		}
 
-		if strings.Contains(windows.UTF16ToString(name[:]), "IG_") {
+		if strings.Contains(windows.UTF16ToString(name), "IG_") {
 			return true, nil
 		}
 	}
@@ -453,6 +452,9 @@ func (g *nativeGamepadsDesktop) dinputDevice8EnumObjectsCallback(lpddoi *_DIDEVI
 		var index int
 		switch lpddoi.guidType {
 		case _GUID_Slider:
+			if ctx.sliderCount >= len(_DIJOYSTATE{}.rglSlider) {
+				return _DIENUM_CONTINUE
+			}
 			index = ctx.sliderCount
 		case _GUID_XAxis:
 			index = 0
@@ -503,6 +505,9 @@ func (g *nativeGamepadsDesktop) dinputDevice8EnumObjectsCallback(lpddoi *_DIDEVI
 		})
 		ctx.buttonCount++
 	case _DIDFT_GETTYPE(lpddoi.dwType)&_DIDFT_POV != 0:
+		if ctx.povCount >= len(_DIJOYSTATE{}.rgdwPOV) {
+			return _DIENUM_CONTINUE
+		}
 		ctx.objects = append(ctx.objects, dinputObject{
 			objectType: dinputObjectTypePOV,
 			index:      ctx.povCount,
@@ -517,7 +522,7 @@ func (g *nativeGamepadsDesktop) update(gamepads *gamepads) error {
 	if g.err != nil {
 		return g.err
 	}
-	if g.origWndProc == 0 {
+	if g.origWndProc.Load() == 0 {
 		if g.wndProcCallback == 0 {
 			g.wndProcCallback = windows.NewCallback(g.wndProc)
 		}
@@ -526,14 +531,13 @@ func (g *nativeGamepadsDesktop) update(gamepads *gamepads) error {
 		if err != nil {
 			return err
 		}
-		g.origWndProc = h
+		g.origWndProc.Store(h)
 	}
 
-	if g.deviceChanged.Load() {
+	if g.deviceChanged.Swap(false) {
 		if err := g.detectConnection(gamepads); err != nil {
 			g.err = err
 		}
-		g.deviceChanged.Store(false)
 	}
 
 	return nil
@@ -544,7 +548,7 @@ func (g *nativeGamepadsDesktop) wndProc(hWnd uintptr, uMsg uint32, wParam, lPara
 	case _WM_DEVICECHANGE:
 		g.deviceChanged.Store(true)
 	}
-	return _CallWindowProcW(g.origWndProc, hWnd, uMsg, wParam, lParam)
+	return _CallWindowProcW(g.origWndProc.Load(), hWnd, uMsg, wParam, lParam)
 }
 
 func (g *nativeGamepadsDesktop) setNativeWindow(nativeWindow uintptr) {
@@ -820,8 +824,11 @@ func (g *nativeGamepadDesktop) vibrate(duration time.Duration, strongMagnitude f
 		return
 	}
 
-	if strongMagnitude <= 0 && weakMagnitude <= 0 {
+	if !(strongMagnitude > 0) && !(weakMagnitude > 0) {
 		g.stopVibration()
+		return
+	}
+	if duration <= 0 {
 		return
 	}
 

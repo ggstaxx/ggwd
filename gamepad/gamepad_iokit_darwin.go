@@ -27,11 +27,15 @@ import (
 	"github.com/ggstaxx/ggwd/gamepaddb"
 )
 
+type hidDeviceEvent struct {
+	add    bool
+	device _IOHIDDeviceRef
+}
+
 type nativeGamepadsIOKit struct {
-	hidManager      _IOHIDManagerRef
-	devicesToAdd    []_IOHIDDeviceRef
-	devicesToRemove []_IOHIDDeviceRef
-	devicesMu       sync.Mutex
+	hidManager _IOHIDManagerRef
+	events     []hidDeviceEvent
+	devicesMu  sync.Mutex
 }
 
 // theIOKitGamepads is the running IOKit backend. The C device callbacks reference
@@ -54,12 +58,13 @@ func (g *nativeGamepadsIOKit) init(gamepads *gamepads) error {
 
 	var dicts []_CFDictionaryRef
 
-	page := kHIDPage_GenericDesktop
-	for _, usage := range []uint{
-		kHIDUsage_GD_Joystick,
-		kHIDUsage_GD_GamePad,
-		kHIDUsage_GD_MultiAxisController,
+	page := int32(kHIDPage_GenericDesktop)
+	for _, usageVal := range []int32{
+		int32(kHIDUsage_GD_Joystick),
+		int32(kHIDUsage_GD_GamePad),
+		int32(kHIDUsage_GD_MultiAxisController),
 	} {
+		usage := usageVal
 		pageRef := _CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, unsafe.Pointer(&page))
 		if pageRef == 0 {
 			return errors.New("gamepad: CFNumberCreate returned nil")
@@ -73,9 +78,15 @@ func (g *nativeGamepadsIOKit) init(gamepads *gamepads) error {
 		defer _CFRelease(_CFTypeRef(usageRef))
 
 		usagePageKey := _CFStringCreateWithCString(kCFAllocatorDefault, kIOHIDDeviceUsagePageKey, kCFStringEncodingUTF8)
+		if usagePageKey == 0 {
+			return errors.New("gamepad: CFStringCreateWithCString returned nil")
+		}
 		defer _CFRelease(_CFTypeRef(usagePageKey))
 
 		usageKey := _CFStringCreateWithCString(kCFAllocatorDefault, kIOHIDDeviceUsageKey, kCFStringEncodingUTF8)
+		if usageKey == 0 {
+			return errors.New("gamepad: CFStringCreateWithCString returned nil")
+		}
 		defer _CFRelease(_CFTypeRef(usageKey))
 
 		keys := []_CFStringRef{
@@ -127,34 +138,46 @@ func (g *nativeGamepadsIOKit) init(gamepads *gamepads) error {
 }
 
 func ebitenGamepadMatchingCallback(ctx unsafe.Pointer, res _IOReturn, sender unsafe.Pointer, device _IOHIDDeviceRef) {
+	if device == 0 {
+		return
+	}
+	_CFRetain(_CFTypeRef(device))
 	n := theIOKitGamepads
 	n.devicesMu.Lock()
 	defer n.devicesMu.Unlock()
-	n.devicesToAdd = append(n.devicesToAdd, device)
+	n.events = append(n.events, hidDeviceEvent{add: true, device: device})
 }
 
 func ebitenGamepadRemovalCallback(ctx unsafe.Pointer, res _IOReturn, sender unsafe.Pointer, device _IOHIDDeviceRef) {
+	if device == 0 {
+		return
+	}
 	n := theIOKitGamepads
 	n.devicesMu.Lock()
 	defer n.devicesMu.Unlock()
-	n.devicesToRemove = append(n.devicesToRemove, device)
+	n.events = append(n.events, hidDeviceEvent{add: false, device: device})
 }
 
 func (g *nativeGamepadsIOKit) update(gamepads *gamepads) error {
 	g.devicesMu.Lock()
-	defer g.devicesMu.Unlock()
+	events := append([]hidDeviceEvent(nil), g.events...)
+	g.events = g.events[:0]
+	g.devicesMu.Unlock()
 
-	for _, device := range g.devicesToAdd {
-		g.addDevice(device, gamepads)
+	for _, ev := range events {
+		if ev.add {
+			g.addDevice(ev.device, gamepads)
+		} else {
+			gamepads.remove(func(gp *Gamepad) bool {
+				n, ok := gp.native.(*nativeGamepadHID)
+				if !ok || n.device != ev.device {
+					return false
+				}
+				gp.close()
+				return true
+			})
+		}
 	}
-	for _, device := range g.devicesToRemove {
-		gamepads.remove(func(gp *Gamepad) bool {
-			n, ok := gp.native.(*nativeGamepadHID)
-			return ok && n.device == device
-		})
-	}
-	g.devicesToAdd = g.devicesToAdd[:0]
-	g.devicesToRemove = g.devicesToRemove[:0]
 	return nil
 }
 
@@ -169,7 +192,15 @@ func hidDeviceProperty(device _IOHIDDeviceRef, key []byte) _CFTypeRef {
 	return _IOHIDDeviceGetProperty(device, keyRef)
 }
 
+// addDevice registers device and takes ownership of the caller's CFRetain on device.
 func (g *nativeGamepadsIOKit) addDevice(device _IOHIDDeviceRef, gamepads *gamepads) {
+	owned := true
+	defer func() {
+		if owned && device != 0 {
+			_CFRelease(_CFTypeRef(device))
+		}
+	}()
+
 	// Let the GameController backend own the controllers it supports; IOKit handles
 	// only the devices GameController does not enumerate.
 	if gcSupportsHIDDevice(device) {
@@ -232,12 +263,24 @@ func (g *nativeGamepadsIOKit) addDevice(device _IOHIDDeviceRef, gamepads *gamepa
 	n := &nativeGamepadHID{
 		device: device,
 	}
+	owned = false
 	gp := gamepads.add(name, sdlID)
 	gp.native = n
 
+	retainElement := func(native _IOHIDElementRef, index int) element {
+		_CFRetain(_CFTypeRef(native))
+		return element{
+			native:  native,
+			usage:   int(_IOHIDElementGetUsage(native)),
+			index:   index,
+			minimum: int(_IOHIDElementGetLogicalMin(native)),
+			maximum: int(_IOHIDElementGetLogicalMax(native)),
+		}
+	}
+
 	for i := _CFIndex(0); i < _CFArrayGetCount(elements); i++ {
 		native := (_IOHIDElementRef)(_CFArrayGetValueAtIndex(elements, i))
-		if _CFGetTypeID(_CFTypeRef(native)) != _IOHIDElementGetTypeID() {
+		if native == 0 || _CFGetTypeID(_CFTypeRef(native)) != _IOHIDElementGetTypeID() {
 			continue
 		}
 
@@ -257,50 +300,20 @@ func (g *nativeGamepadsIOKit) addDevice(device _IOHIDDeviceRef, gamepads *gamepa
 			case kHIDUsage_GD_X, kHIDUsage_GD_Y, kHIDUsage_GD_Z,
 				kHIDUsage_GD_Rx, kHIDUsage_GD_Ry, kHIDUsage_GD_Rz,
 				kHIDUsage_GD_Slider, kHIDUsage_GD_Dial, kHIDUsage_GD_Wheel:
-				n.axes = append(n.axes, element{
-					native:  native,
-					usage:   int(usage),
-					index:   len(n.axes),
-					minimum: int(_IOHIDElementGetLogicalMin(native)),
-					maximum: int(_IOHIDElementGetLogicalMax(native)),
-				})
+				n.axes = append(n.axes, retainElement(native, len(n.axes)))
 			case kHIDUsage_GD_Hatswitch:
-				n.hats = append(n.hats, element{
-					native:  native,
-					usage:   int(usage),
-					index:   len(n.hats),
-					minimum: int(_IOHIDElementGetLogicalMin(native)),
-					maximum: int(_IOHIDElementGetLogicalMax(native)),
-				})
+				n.hats = append(n.hats, retainElement(native, len(n.hats)))
 			case kHIDUsage_GD_DPadUp, kHIDUsage_GD_DPadRight, kHIDUsage_GD_DPadDown, kHIDUsage_GD_DPadLeft,
 				kHIDUsage_GD_SystemMainMenu, kHIDUsage_GD_Select, kHIDUsage_GD_Start:
-				n.buttons = append(n.buttons, element{
-					native:  native,
-					usage:   int(usage),
-					index:   len(n.buttons),
-					minimum: int(_IOHIDElementGetLogicalMin(native)),
-					maximum: int(_IOHIDElementGetLogicalMax(native)),
-				})
+				n.buttons = append(n.buttons, retainElement(native, len(n.buttons)))
 			}
 		case kHIDPage_Simulation:
 			switch usage {
 			case kHIDUsage_Sim_Accelerator, kHIDUsage_Sim_Brake, kHIDUsage_Sim_Throttle, kHIDUsage_Sim_Rudder, kHIDUsage_Sim_Steering:
-				n.axes = append(n.axes, element{
-					native:  native,
-					usage:   int(usage),
-					index:   len(n.axes),
-					minimum: int(_IOHIDElementGetLogicalMin(native)),
-					maximum: int(_IOHIDElementGetLogicalMax(native)),
-				})
+				n.axes = append(n.axes, retainElement(native, len(n.axes)))
 			}
 		case kHIDPage_Button, kHIDPage_Consumer:
-			n.buttons = append(n.buttons, element{
-				native:  native,
-				usage:   int(usage),
-				index:   len(n.buttons),
-				minimum: int(_IOHIDElementGetLogicalMin(native)),
-				maximum: int(_IOHIDElementGetLogicalMax(native)),
-			})
+			n.buttons = append(n.buttons, retainElement(native, len(n.buttons)))
 		}
 	}
 
@@ -335,7 +348,35 @@ type nativeGamepadHID struct {
 	hatValues    []int
 }
 
+func (g *nativeGamepadHID) close() {
+	for i := range g.axes {
+		if g.axes[i].native != 0 {
+			_CFRelease(_CFTypeRef(g.axes[i].native))
+			g.axes[i].native = 0
+		}
+	}
+	for i := range g.buttons {
+		if g.buttons[i].native != 0 {
+			_CFRelease(_CFTypeRef(g.buttons[i].native))
+			g.buttons[i].native = 0
+		}
+	}
+	for i := range g.hats {
+		if g.hats[i].native != 0 {
+			_CFRelease(_CFTypeRef(g.hats[i].native))
+			g.hats[i].native = 0
+		}
+	}
+	if g.device != 0 {
+		_CFRelease(_CFTypeRef(g.device))
+		g.device = 0
+	}
+}
+
 func (g *nativeGamepadHID) elementValue(e *element) int {
+	if g.device == 0 || e.native == 0 {
+		return 0
+	}
 	var valueRef _IOHIDValueRef
 	if _IOHIDDeviceGetValue(g.device, e.native, &valueRef) == kIOReturnSuccess {
 		return int(_IOHIDValueGetIntegerValue(valueRef))

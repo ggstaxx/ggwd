@@ -21,17 +21,18 @@ import (
 	"github.com/ggstaxx/ggwd/gamepaddb"
 )
 
-// gcControllerToAdd is a controller waiting to be registered, along with the properties read from it
-// when it was enumerated or its connect notification arrived.
-type gcControllerToAdd struct {
+// gcControllerEvent is a queued connect or disconnect event processed in arrival order so a
+// quick reconnect or disconnect-before-drain never misorders additions and removals.
+type gcControllerEvent struct {
+	add        bool
 	controller uintptr
 	prop       controllerProperty
 }
 
 type nativeGamepadsGC struct {
-	controllersToAdd    []gcControllerToAdd
-	controllersToRemove []uintptr
-	controllersMu       sync.Mutex
+	events        []gcControllerEvent
+	controllersMu sync.Mutex
+	initOnce      sync.Once
 }
 
 // theGCGamepads is the running GameController backend. The notification blocks reference it
@@ -43,24 +44,26 @@ func newNativeGamepadsGC() nativeGamepads {
 }
 
 func (g *nativeGamepadsGC) init(gamepads *gamepads) error {
-	theGCGamepads = g
-
-	initializeGCGamepads()
+	g.initOnce.Do(func() {
+		theGCGamepads = g
+		initializeGCGamepads()
+	})
 	return nil
 }
 
 func (g *nativeGamepadsGC) update(gamepads *gamepads) error {
 	g.controllersMu.Lock()
-	defer g.controllersMu.Unlock()
+	events := append([]gcControllerEvent(nil), g.events...)
+	g.events = g.events[:0]
+	g.controllersMu.Unlock()
 
-	for _, c := range g.controllersToAdd {
-		gamepads.addGCGamepad(c.controller, c.prop)
+	for _, ev := range events {
+		if ev.add {
+			gamepads.addGCGamepad(ev.controller, ev.prop)
+		} else {
+			gamepads.removeGCGamepad(ev.controller)
+		}
 	}
-	for _, controller := range g.controllersToRemove {
-		gamepads.removeGCGamepad(controller)
-	}
-	g.controllersToAdd = g.controllersToAdd[:0]
-	g.controllersToRemove = g.controllersToRemove[:0]
 	return nil
 }
 
@@ -85,6 +88,10 @@ func (g *nativeGamepadGC) close() {
 	releaseGCRumbleMotor(g.rightMotor)
 	g.leftMotor = nil
 	g.rightMotor = nil
+	if g.controller != 0 {
+		releaseGCController(g.controller)
+		g.controller = 0
+	}
 }
 
 func (g *nativeGamepadGC) update(gamepad *gamepads) error {
@@ -153,9 +160,12 @@ func (g *nativeGamepadGC) hatState(hat int) int {
 }
 
 func (g *nativeGamepadGC) vibrate(duration time.Duration, strongMagnitude float64, weakMagnitude float64) {
-	if strongMagnitude <= 0 && weakMagnitude <= 0 {
+	if !(strongMagnitude > 0) && !(weakMagnitude > 0) {
 		g.vibEnd = time.Time{}
 		vibrateGCGamepad(g.leftMotor, g.rightMotor, 0, 0)
+		return
+	}
+	if duration <= 0 {
 		return
 	}
 	g.vibEnd = time.Now().Add(duration)

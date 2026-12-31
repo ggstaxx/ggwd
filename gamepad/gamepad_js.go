@@ -74,13 +74,21 @@ func (g *nativeGamepadsImpl) update(gamepads *gamepads) error {
 		}
 		g.indices[index] = struct{}{}
 
-		// The gamepad is not registered yet, register this.
+		name := gp.Get("id").String()
+		mapping := gp.Get("mapping").String()
+
+		// The gamepad is not registered yet, or a different device took the same browser index.
 		gamepad := gamepads.find(func(gamepad *Gamepad) bool {
 			return index == gamepad.native.(*nativeGamepadImpl).index
 		})
+		if gamepad != nil && gamepad.name != name {
+			old := gamepad
+			gamepads.remove(func(gp *Gamepad) bool {
+				return gp == old
+			})
+			gamepad = nil
+		}
 		if gamepad == nil {
-			name := gp.Get("id").String()
-
 			// This emulates the implementation of EMSCRIPTEN_JoystickGetDeviceGUID.
 			// https://github.com/libsdl-org/SDL/blob/0e9560aea22818884921e5e5064953257bfe7fa7/src/joystick/emscripten/SDL_sysjoystick.c#L385
 			var sdlID [16]byte
@@ -89,7 +97,7 @@ func (g *nativeGamepadsImpl) update(gamepads *gamepads) error {
 			gamepad = gamepads.add(name, hex.EncodeToString(sdlID[:]))
 			gamepad.native = &nativeGamepadImpl{
 				index:   index,
-				mapping: gp.Get("mapping").String(),
+				mapping: mapping,
 			}
 		}
 		gamepad.withNative(func(n *nativeGamepadImpl) {
@@ -184,7 +192,23 @@ func (g *nativeGamepadImpl) hatState(hat int) int {
 	return hatCentered
 }
 
+func clampMagnitude(v float64) float64 {
+	if !(v > 0) {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
 func (g *nativeGamepadImpl) vibrate(duration time.Duration, strongMagnitude float64, weakMagnitude float64) {
+	if duration <= 0 {
+		return
+	}
+	strongMagnitude = clampMagnitude(strongMagnitude)
+	weakMagnitude = clampMagnitude(weakMagnitude)
+
 	// vibrationActuator is available on Chrome.
 	if va := g.value.Get("vibrationActuator"); va.Truthy() {
 		if !va.Get("playEffect").Truthy() {

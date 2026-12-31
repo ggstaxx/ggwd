@@ -53,9 +53,11 @@ type gamepadState struct {
 	standardAxes    [standardAxisCount]float64
 }
 
-// gamepadEntry tracks one connected gamepad: what it is, which standard inputs it has, and its
-// last two polls.
+// gamepadEntry tracks one connected gamepad: what it is, which standard inputs it has, its last
+// reported values (for threshold comparisons without axis creep), and a reusable current-poll buffer.
 type gamepadEntry struct {
+	gamepad *Gamepad
+
 	// standard reports whether the gamepad has a standard layout, and the two masks which of
 	// the standard inputs it offers. All three are fixed for a device, so they are resolved
 	// once, when it connects: asking the gamepad database costs a lock and a map lookup each.
@@ -63,8 +65,8 @@ type gamepadEntry struct {
 	buttonsPresent [standardButtonCount]bool
 	axesPresent    [standardAxisCount]bool
 
-	prev gamepadState
-	cur  gamepadState
+	reported gamepadState
+	cur      gamepadState
 
 	// gen is the poll this gamepad was last seen in, which is how a disconnection is noticed
 	// without building a set per poll.
@@ -148,8 +150,17 @@ func (t *Tracker) Update() []Event {
 			continue
 		}
 		e, ok := t.entries[id]
+		if ok && e.gamepad != g {
+			// The ID slot was reused for a different gamepad between polls.
+			t.events = append(t.events, DisconnectEvent{ID: id})
+			delete(t.entries, id)
+			ok = false
+		}
 		if !ok {
-			e = &gamepadEntry{standard: g.IsStandardLayoutAvailable()}
+			e = &gamepadEntry{
+				gamepad:  g,
+				standard: g.IsStandardLayoutAvailable(),
+			}
 			if e.standard {
 				for b := range standardButtonCount {
 					e.buttonsPresent[b] = g.IsStandardButtonAvailable(gamepaddb.StandardButton(b))
@@ -165,15 +176,14 @@ func (t *Tracker) Update() []Event {
 				SDLID:    g.SDLID(),
 				Standard: e.standard,
 			})
+			e.gen = t.gen
+			// A gamepad's first poll is its resting state, not a change to report.
+			e.read(&e.reported, g)
+			continue
 		}
 		e.gen = t.gen
-
-		e.prev, e.cur = e.cur, e.prev
 		e.read(&e.cur, g)
-		if ok {
-			// A gamepad's first poll is its resting state, not a change to report.
-			t.events = e.appendChanges(t.events, id)
-		}
+		t.events = e.appendChanges(t.events, id)
 	}
 
 	for id, e := range t.entries {
@@ -191,18 +201,34 @@ func moved(prev, cur float64) bool {
 	return math.Abs(prev-cur) >= AxisThreshold
 }
 
-// appendChanges appends the events for what changed between the gamepad's last two polls.
+// appendChanges appends the events for what changed since the last reported state, updating
+// e.reported only when an event is emitted so slow analog movement accumulates across polls.
 func (e *gamepadEntry) appendChanges(dst []Event, id ID) []Event {
 	for i, pressed := range e.cur.buttons {
-		if i < len(e.prev.buttons) && e.prev.buttons[i] == pressed {
+		if i < len(e.reported.buttons) && e.reported.buttons[i] == pressed {
 			continue
 		}
 		dst = append(dst, ButtonEvent{ID: id, Button: i, Pressed: pressed})
 	}
+	for i := len(e.cur.buttons); i < len(e.reported.buttons); i++ {
+		if e.reported.buttons[i] {
+			dst = append(dst, ButtonEvent{ID: id, Button: i, Pressed: false})
+		}
+	}
+	e.reported.buttons = resize(e.reported.buttons, len(e.cur.buttons))
+	copy(e.reported.buttons, e.cur.buttons)
+
+	prevAxesLen := len(e.reported.axes)
+	if len(e.cur.axes) < prevAxesLen {
+		e.reported.axes = e.reported.axes[:len(e.cur.axes)]
+	} else if len(e.cur.axes) > prevAxesLen {
+		e.reported.axes = resize(e.reported.axes, len(e.cur.axes))
+	}
 	for i, v := range e.cur.axes {
-		if i < len(e.prev.axes) && !moved(e.prev.axes[i], v) {
+		if i < prevAxesLen && !moved(e.reported.axes[i], v) {
 			continue
 		}
+		e.reported.axes[i] = v
 		dst = append(dst, AxisEvent{ID: id, Axis: i, Value: v})
 	}
 
@@ -211,9 +237,11 @@ func (e *gamepadEntry) appendChanges(dst []Event, id ID) []Event {
 			continue
 		}
 		pressed, v := e.cur.standardPressed[b], e.cur.standardValues[b]
-		if e.prev.standardPressed[b] == pressed && !moved(e.prev.standardValues[b], v) {
+		if e.reported.standardPressed[b] == pressed && !moved(e.reported.standardValues[b], v) {
 			continue
 		}
+		e.reported.standardPressed[b] = pressed
+		e.reported.standardValues[b] = v
 		dst = append(dst, StandardButtonEvent{
 			ID:      id,
 			Button:  gamepaddb.StandardButton(b),
@@ -225,7 +253,8 @@ func (e *gamepadEntry) appendChanges(dst []Event, id ID) []Event {
 		if !e.axesPresent[a] {
 			continue
 		}
-		if v := e.cur.standardAxes[a]; moved(e.prev.standardAxes[a], v) {
+		if v := e.cur.standardAxes[a]; moved(e.reported.standardAxes[a], v) {
+			e.reported.standardAxes[a] = v
 			dst = append(dst, StandardAxisEvent{ID: id, Axis: gamepaddb.StandardAxis(a), Value: v})
 		}
 	}

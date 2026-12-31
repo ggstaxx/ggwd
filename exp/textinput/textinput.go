@@ -153,7 +153,7 @@ func caretBoundsInClientNativePixels(bounds image.Rectangle) image.Rectangle {
 }
 
 func convertUTF16CountToByteCount(text string, c int) int {
-	if !utf8.ValidString(text) {
+	if c < 0 || !utf8.ValidString(text) {
 		return -1
 	}
 	if c == 0 {
@@ -178,7 +178,7 @@ func convertUTF16CountToByteCount(text string, c int) int {
 }
 
 func convertByteCountToUTF16Count(text string, c int) int {
-	if !utf8.ValidString(text) {
+	if c < 0 || !utf8.ValidString(text) {
 		return -1
 	}
 	if c == 0 {
@@ -517,11 +517,13 @@ func (s *textInputEvents) doSend(state textInputState) {
 		case s.ch <- state:
 			return
 		default:
-			// Ignore the first value.
+			// Drop the oldest buffered state so the sender never blocks; the default branch
+			// avoids blocking if the consumer drained s.ch concurrently.
 			select {
 			case <-s.ch:
 			case <-s.done:
 				return
+			default:
 			}
 		}
 	}

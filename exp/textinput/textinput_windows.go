@@ -18,6 +18,8 @@ import (
 	"errors"
 	"image"
 	"sync"
+	"sync/atomic"
+	"unicode/utf8"
 
 	"golang.org/x/sys/windows"
 
@@ -29,7 +31,7 @@ import (
 type textInputImpl struct {
 	events *textInputEvents
 
-	origWndProc     uintptr
+	origWndProc     atomic.Uintptr
 	wndProcCallback uintptr
 	window          windows.HWND
 	immContext      uintptr
@@ -102,7 +104,7 @@ func (t *textInputImpl) start(bounds image.Rectangle) (err error) {
 	if t.window == 0 {
 		return errNoActiveWindow
 	}
-	if t.origWndProc == 0 {
+	if t.origWndProc.Load() == 0 {
 		if t.wndProcCallback == 0 {
 			t.wndProcCallback = windows.NewCallback(t.wndProc)
 		}
@@ -111,7 +113,7 @@ func (t *textInputImpl) start(bounds image.Rectangle) (err error) {
 		if err != nil {
 			return err
 		}
-		t.origWndProc = h
+		t.origWndProc.Store(h)
 	}
 
 	// By default, IME was disabled by setting 0 as the IMM context.
@@ -130,6 +132,9 @@ func (t *textInputImpl) start(bounds image.Rectangle) (err error) {
 		t.immContext = 0
 	}
 	h := _ImmGetContext(t.window)
+	if h == 0 {
+		return nil
+	}
 	defer func() {
 		if winErr := _ImmReleaseContext(t.window, h); winErr != nil {
 			err = errors.Join(err, winErr)
@@ -199,7 +204,7 @@ func (t *textInputImpl) wndProc(hWnd uintptr, uMsg uint32, wParam, lParam uintpt
 				c = rune(wParam) & 0xffff
 			}
 			t.highSurrogate = 0
-			if c >= 0x20 {
+			if c >= 0x20 && c != 0x7f && utf8.ValidRune(c) {
 				str := string(c)
 				t.send(str, 0, len(str), commitRegular)
 			}
@@ -210,13 +215,15 @@ func (t *textInputImpl) wndProc(hWnd uintptr, uMsg uint32, wParam, lParam uintpt
 			// Returning TRUE here announces support for this message.
 			return 1
 		}
-		if r := rune(wParam); r >= 0x20 {
-			str := string(r)
-			t.send(str, 0, len(str), commitRegular)
+		if wParam <= utf8.MaxRune {
+			if r := rune(wParam); r >= 0x20 && r != 0x7f && utf8.ValidRune(r) {
+				str := string(r)
+				t.send(str, 0, len(str), commitRegular)
+			}
 		}
 	}
 
-	return _CallWindowProcW(t.origWndProc, hWnd, uMsg, wParam, lParam)
+	return _CallWindowProcW(t.origWndProc.Load(), hWnd, uMsg, wParam, lParam)
 }
 
 // send must be called from the main thread.
@@ -241,6 +248,9 @@ func (t *textInputImpl) update() (err error) {
 	}
 
 	hIMC := _ImmGetContext(t.window)
+	if hIMC == 0 {
+		return nil
+	}
 	defer func() {
 		if winErr := _ImmReleaseContext(t.window, hIMC); winErr != nil {
 			err = errors.Join(err, winErr)
@@ -265,24 +275,37 @@ func (t *textInputImpl) update() (err error) {
 		return err
 	}
 
+	text := windows.UTF16ToString(buffer16)
+	textUTF16Len := convertByteCountToUTF16Count(text, len(text))
+	if textUTF16Len < 0 {
+		textUTF16Len = 0
+	}
+
 	// An IME is not guaranteed to report clause offsets that are consistent with the
 	// attribute buffer or the composition string, so treat every offset as untrusted.
-	start16 := len(buffer16)
-	end16 := len(buffer16)
+	start16 := textUTF16Len
+	end16 := textUTF16Len
 	if len(clause) > 0 {
 		for i, c := range clause[:len(clause)-1] {
-			if int(c) >= len(attr) {
+			if uint64(c) >= uint64(len(attr)) {
 				break
 			}
 			if attr[c] == _ATTR_TARGET_CONVERTED || attr[c] == _ATTR_TARGET_NOTCONVERTED {
-				start16 = min(int(c), len(buffer16))
-				end16 = min(max(int(clause[i+1]), start16), len(buffer16))
+				start16 = int(min(uint64(c), uint64(textUTF16Len)))
+				end16 = int(min(max(uint64(clause[i+1]), uint64(start16)), uint64(textUTF16Len)))
 				break
 			}
 		}
 	}
-	text := windows.UTF16ToString(buffer16)
-	t.send(text, convertUTF16CountToByteCount(text, start16), convertUTF16CountToByteCount(text, end16), commitNone)
+	startBytes := convertUTF16CountToByteCount(text, start16)
+	if startBytes < 0 {
+		startBytes = len(text)
+	}
+	endBytes := convertUTF16CountToByteCount(text, end16)
+	if endBytes < startBytes {
+		endBytes = startBytes
+	}
+	t.send(text, startBytes, endBytes, commitNone)
 
 	return nil
 }
@@ -294,6 +317,9 @@ func (t *textInputImpl) commit() (err error) {
 	}
 
 	hIMC := _ImmGetContext(t.window)
+	if hIMC == 0 {
+		return nil
+	}
 	defer func() {
 		if winErr := _ImmReleaseContext(t.window, hIMC); winErr != nil {
 			err = errors.Join(err, winErr)

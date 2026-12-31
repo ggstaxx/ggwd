@@ -71,6 +71,11 @@ func (g *Poller) poll(hwnd uintptr) {
 	<-timer.C
 	defer timer.Stop()
 	for {
+		select {
+		case <-g.stop:
+			return
+		default:
+		}
 		found = false
 		ggwd.RunOnMainThread(update)
 		if err != nil {

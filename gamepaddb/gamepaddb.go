@@ -77,14 +77,23 @@ type mapping struct {
 	HatState   int
 }
 
+type axisMapping struct {
+	full    mapping
+	hasFull bool
+	pos     mapping
+	hasPos  bool
+	neg     mapping
+	hasNeg  bool
+}
+
 var (
 	gamepadNames          = map[string]string{}
 	gamepadButtonMappings = map[string]map[StandardButton]mapping{}
-	gamepadAxisMappings   = map[string]map[StandardAxis]mapping{}
+	gamepadAxisMappings   = map[string]map[StandardAxis]axisMapping{}
 	mappingsM             sync.Mutex
 )
 
-func parseLine(line string, platform platform) (id string, name string, buttons map[StandardButton]mapping, axes map[StandardAxis]mapping, err error) {
+func parseLine(line string, platform platform) (id string, name string, buttons map[StandardButton]mapping, axes map[StandardAxis]axisMapping, err error) {
 	line = strings.TrimSpace(line)
 	if len(line) == 0 {
 		return "", "", nil, nil, nil
@@ -152,10 +161,31 @@ func parseLine(line string, platform platform) (id string, name string, buttons 
 
 		if a, ok := toStandardGamepadAxis(tks[0]); ok {
 			if axes == nil {
-				axes = map[StandardAxis]mapping{}
+				axes = map[StandardAxis]axisMapping{}
 			}
-			axes[a] = gb
+			am := axes[a]
+			am.full = gb
+			am.hasFull = true
+			axes[a] = am
 			continue
+		}
+
+		if len(tks[0]) > 1 && (tks[0][0] == '+' || tks[0][0] == '-') {
+			if a, ok := toStandardGamepadAxis(tks[0][1:]); ok {
+				if axes == nil {
+					axes = map[StandardAxis]axisMapping{}
+				}
+				am := axes[a]
+				if tks[0][0] == '+' {
+					am.pos = gb
+					am.hasPos = true
+				} else {
+					am.neg = gb
+					am.hasNeg = true
+				}
+				axes[a] = am
+				continue
+			}
 		}
 
 		// The buttons like "misc1" are ignored so far.
@@ -329,7 +359,7 @@ func buttonMappings(id string) map[StandardButton]mapping {
 
 // axisMappings returns the axis mappings for the given id.
 // The caller must hold mappingsM, as this can add the Android default mappings.
-func axisMappings(id string) map[StandardAxis]mapping {
+func axisMappings(id string) map[StandardAxis]axisMapping {
 	if m, ok := gamepadAxisMappings[id]; ok {
 		return m
 	}
@@ -347,7 +377,9 @@ func axisMappings(id string) map[StandardAxis]mapping {
 // Evaluating a Mapping takes no lock of this package, so a caller can hold its own gamepad lock
 // while doing so and read one consistent gamepad state.
 type Mapping struct {
-	mapping mapping
+	mapping     mapping
+	axisMapping axisMapping
+	isAxis      bool
 
 	// hasStandardLayout reports that the gamepad has a standard layout mapping. This can be true even
 	// when the resolved axis or button is not a part of it.
@@ -376,9 +408,10 @@ func StandardAxisMapping(id string, axis StandardAxis) Mapping {
 	axes := axisMappings(id)
 	m := Mapping{
 		hasStandardLayout: buttons != nil || axes != nil,
+		isAxis:            true,
 	}
 	if a, ok := axes[axis]; ok {
-		m.mapping = a
+		m.axisMapping = a
 		m.mapped = true
 	}
 	return m
@@ -406,6 +439,25 @@ func StandardButtonMapping(id string, button StandardButton) Mapping {
 func (m Mapping) AxisValue(state GamepadState) float64 {
 	if !m.mapped {
 		return 0
+	}
+	if m.isAxis {
+		if m.axisMapping.hasFull {
+			return standardAxisValue(m.axisMapping.full, state)
+		}
+		var v float64
+		if m.axisMapping.hasPos {
+			v += standardButtonValue(m.axisMapping.pos, state)
+		}
+		if m.axisMapping.hasNeg {
+			v -= standardButtonValue(m.axisMapping.neg, state)
+		}
+		if v > 1 {
+			return 1
+		}
+		if v < -1 {
+			return -1
+		}
+		return v
 	}
 	return standardAxisValue(m.mapping, state)
 }
@@ -546,7 +598,7 @@ func Update(mappingData []byte) error {
 		id      string
 		name    string
 		buttons map[StandardButton]mapping
-		axes    map[StandardAxis]mapping
+		axes    map[StandardAxis]axisMapping
 	}
 	var lines []parsedLine
 
@@ -611,7 +663,7 @@ func addAndroidDefaultMappings(id string) bool {
 	}
 
 	gamepadButtonMappings[id] = map[StandardButton]mapping{}
-	gamepadAxisMappings[id] = map[StandardAxis]mapping{}
+	gamepadAxisMappings[id] = map[StandardAxis]axisMapping{}
 
 	// For mappings, see mobile/ebitenmobileview/input_android.go.
 
@@ -717,35 +769,47 @@ func addAndroidDefaultMappings(id string) bool {
 	}
 
 	if axisMask&(1<<SDLControllerAxisLeftX) != 0 {
-		gamepadAxisMappings[id][StandardAxisLeftStickHorizontal] = mapping{
-			Type:       mappingTypeAxis,
-			Index:      SDLControllerAxisLeftX,
-			AxisScale:  1,
-			AxisOffset: 0,
+		gamepadAxisMappings[id][StandardAxisLeftStickHorizontal] = axisMapping{
+			hasFull: true,
+			full: mapping{
+				Type:       mappingTypeAxis,
+				Index:      SDLControllerAxisLeftX,
+				AxisScale:  1,
+				AxisOffset: 0,
+			},
 		}
 	}
 	if axisMask&(1<<SDLControllerAxisLeftY) != 0 {
-		gamepadAxisMappings[id][StandardAxisLeftStickVertical] = mapping{
-			Type:       mappingTypeAxis,
-			Index:      SDLControllerAxisLeftY,
-			AxisScale:  1,
-			AxisOffset: 0,
+		gamepadAxisMappings[id][StandardAxisLeftStickVertical] = axisMapping{
+			hasFull: true,
+			full: mapping{
+				Type:       mappingTypeAxis,
+				Index:      SDLControllerAxisLeftY,
+				AxisScale:  1,
+				AxisOffset: 0,
+			},
 		}
 	}
 	if axisMask&(1<<SDLControllerAxisRightX) != 0 {
-		gamepadAxisMappings[id][StandardAxisRightStickHorizontal] = mapping{
-			Type:       mappingTypeAxis,
-			Index:      SDLControllerAxisRightX,
-			AxisScale:  1,
-			AxisOffset: 0,
+		gamepadAxisMappings[id][StandardAxisRightStickHorizontal] = axisMapping{
+			hasFull: true,
+			full: mapping{
+				Type:       mappingTypeAxis,
+				Index:      SDLControllerAxisRightX,
+				AxisScale:  1,
+				AxisOffset: 0,
+			},
 		}
 	}
 	if axisMask&(1<<SDLControllerAxisRightY) != 0 {
-		gamepadAxisMappings[id][StandardAxisRightStickVertical] = mapping{
-			Type:       mappingTypeAxis,
-			Index:      SDLControllerAxisRightY,
-			AxisScale:  1,
-			AxisOffset: 0,
+		gamepadAxisMappings[id][StandardAxisRightStickVertical] = axisMapping{
+			hasFull: true,
+			full: mapping{
+				Type:       mappingTypeAxis,
+				Index:      SDLControllerAxisRightY,
+				AxisScale:  1,
+				AxisOffset: 0,
+			},
 		}
 	}
 	if axisMask&(1<<SDLControllerAxisTriggerLeft) != 0 {

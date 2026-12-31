@@ -97,6 +97,50 @@ func (s *session) loadComposition() Composition {
 	return s.composition
 }
 
+// setSurroundingText updates the session's surrounding text safely with respect to
+// platform-thread IME queries.
+func (s *session) setSurroundingText(before, after string) {
+	s.compositionM.Lock()
+	defer s.compositionM.Unlock()
+	s.textBeforeCaret = before
+	s.textAfterCaret = after
+}
+
+// loadCompositionAndSurrounding returns a consistent snapshot of the composition and
+// surrounding text for platform-thread IME query callbacks.
+func (s *session) loadCompositionAndSurrounding() (comp Composition, before, after string) {
+	s.compositionM.Lock()
+	defer s.compositionM.Unlock()
+	return s.composition, s.textBeforeCaret, s.textAfterCaret
+}
+
+func isSurroundingRuneBoundary(before, after string, pos int) bool {
+	preLen := len(before)
+	total := preLen + len(after)
+	if pos <= 0 || pos == preLen || pos >= total {
+		return true
+	}
+	if pos < preLen {
+		return utf8.RuneStart(before[pos])
+	}
+	return utf8.RuneStart(after[pos-preLen])
+}
+
+func clampSurroundingPos(before, after string, pos int, roundUp bool) int {
+	total := len(before) + len(after)
+	pos = min(max(pos, 0), total)
+	if roundUp {
+		for pos < total && !isSurroundingRuneBoundary(before, after, pos) {
+			pos++
+		}
+	} else {
+		for pos > 0 && !isSurroundingRuneBoundary(before, after, pos) {
+			pos--
+		}
+	}
+	return pos
+}
+
 // markClosed transitions s to closed and clears the active-session pointer if
 // it points at s. callPlatformEnd controls whether to invoke the platform end
 // callback, which releases what the platform holds for the session; pass
@@ -188,14 +232,16 @@ func (s *session) Update() error {
 				case st.ReplacementRelativeToCaret:
 					// The edit was diffed against a buffer whose caret sat where
 					// this session's does, but whose surrounding text was the
-					// previous session's. Clamp: this session decides how much
-					// text around the caret it exposes.
-					total := preLen + len(s.textAfterCaret)
-					replStart = min(max(preLen+replStart, 0), total)
-					replEnd = min(max(preLen+replEnd, replStart), total)
+					// previous session's. Clamp on rune boundaries: this session
+					// decides how much text around the caret it exposes.
+					replStart = clampSurroundingPos(s.textBeforeCaret, s.textAfterCaret, preLen+replStart, false)
+					replEnd = clampSurroundingPos(s.textBeforeCaret, s.textAfterCaret, max(preLen+replEnd, replStart), true)
 				case replStart == noReplacement || replEnd == noReplacement:
 					replStart = preLen
 					replEnd = preLen
+				default:
+					replStart = clampSurroundingPos(s.textBeforeCaret, s.textAfterCaret, replStart, false)
+					replEnd = clampSurroundingPos(s.textBeforeCaret, s.textAfterCaret, max(replEnd, replStart), true)
 				}
 				s.commitKind = st.CommitKind
 				s.commit = Commit{

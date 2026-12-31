@@ -17,6 +17,7 @@
 package gamepad
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -39,15 +40,16 @@ func isBitSet(s []byte, bit int) bool {
 }
 
 type nativeGamepadsImpl struct {
-	inotify int
-	watch   int
+	inotify    int
+	watch      int
+	inotifyBuf []byte
 }
 
 func newNativeGamepadsImpl() nativeGamepads {
-	return &nativeGamepadsImpl{}
+	return &nativeGamepadsImpl{inotify: -1}
 }
 
-func (g *nativeGamepadsImpl) init(gamepads *gamepads) error {
+func (g *nativeGamepadsImpl) init(gamepads *gamepads) (err error) {
 	// Check the existence of the directory `dirName`.
 	var stat unix.Stat_t
 	if err := unix.Stat(dirName, &stat); err != nil {
@@ -69,8 +71,14 @@ func (g *nativeGamepadsImpl) init(gamepads *gamepads) error {
 		return fmt.Errorf("gamepad: InotifyInit1 failed: %w", err)
 	}
 	g.inotify = inotify
+	defer func() {
+		if err != nil && g.inotify >= 0 {
+			_ = unix.Close(g.inotify)
+			g.inotify = -1
+		}
+	}()
 
-	if g.inotify > 0 {
+	if g.inotify >= 0 {
 		// Register for IN_ATTRIB to get notified when udev is done.
 		// This works well in practice but the true way is libudev.
 		watch, err := unix.InotifyAddWatch(g.inotify, dirName, unix.IN_CREATE|unix.IN_ATTRIB|unix.IN_DELETE)
@@ -110,27 +118,20 @@ func (*nativeGamepadsImpl) openGamepad(gamepads *gamepads, path string) (err err
 	// Fall back to read-only when write access is not permitted: the gamepad
 	// still works, without rumble.
 	writable := true
-	fd, err := unix.Open(path, unix.O_RDWR|unix.O_NONBLOCK, 0)
+	fd, err := unix.Open(path, unix.O_RDWR|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err == unix.EACCES || err == unix.EPERM {
 		writable = false
-		fd, err = unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK, 0)
+		fd, err = unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	}
 	if err != nil {
-		if err == unix.EACCES {
-			return nil
-		}
-		// This happens with the Snap sandbox.
-		if err == unix.EPERM {
-			return nil
-		}
-		// This happens just after a disconnection.
-		if err == unix.ENOENT {
+		if err == unix.EACCES || err == unix.EPERM || err == unix.ENOENT || err == unix.ENODEV {
 			return nil
 		}
 		return fmt.Errorf("gamepad: Open failed: %w", err)
 	}
+	registered := false
 	defer func() {
-		if err != nil {
+		if !registered {
 			_ = unix.Close(fd)
 		}
 	}()
@@ -140,23 +141,31 @@ func (*nativeGamepadsImpl) openGamepad(gamepads *gamepads, path string) (err err
 	absBits := make([]byte, (_ABS_CNT+7)/8)
 	var id input_id
 	if err := ioctl(fd, _EVIOCGBIT(0, uint(len(evBits))), unsafe.Pointer(&evBits[0])); err != nil {
+		if err == unix.ENODEV || err == unix.ENOENT {
+			return nil
+		}
 		return fmt.Errorf("gamepad: ioctl for evBits failed: %w", err)
 	}
 	if err := ioctl(fd, _EVIOCGBIT(unix.EV_KEY, uint(len(keyBits))), unsafe.Pointer(&keyBits[0])); err != nil {
+		if err == unix.ENODEV || err == unix.ENOENT {
+			return nil
+		}
 		return fmt.Errorf("gamepad: ioctl for keyBits failed: %w", err)
 	}
 	if err := ioctl(fd, _EVIOCGBIT(unix.EV_ABS, uint(len(absBits))), unsafe.Pointer(&absBits[0])); err != nil {
+		if err == unix.ENODEV || err == unix.ENOENT {
+			return nil
+		}
 		return fmt.Errorf("gamepad: ioctl for absBits failed: %w", err)
 	}
 	if err := ioctl(fd, _EVIOCGID(), unsafe.Pointer(&id)); err != nil {
+		if err == unix.ENODEV || err == unix.ENOENT {
+			return nil
+		}
 		return fmt.Errorf("gamepad: ioctl for an ID failed: %w", err)
 	}
 
 	if !isBitSet(evBits, unix.EV_ABS) {
-		if err := unix.Close(fd); err != nil {
-			return err
-		}
-
 		return nil
 	}
 
@@ -198,11 +207,6 @@ func (*nativeGamepadsImpl) openGamepad(gamepads *gamepads, path string) (err err
 		supportsRumble: supportsRumble,
 		effectID:       -1,
 	}
-	gp := gamepads.add(name, sdlID)
-	gp.native = n
-	runtime.AddCleanup(gp, func(n *nativeGamepadImpl) {
-		n.close()
-	}, n)
 
 	var axisCount int
 	var buttonCount int
@@ -224,16 +228,24 @@ func (*nativeGamepadsImpl) openGamepad(gamepads *gamepads, path string) (err err
 		if !isBitSet(absBits, code) {
 			continue
 		}
+		n.absPresent[code] = true
 		if code >= _ABS_HAT0X && code <= _ABS_HAT3Y {
-			// Write the hat index both for the X and the Y hat axis.
-			// That way, the hat can be referenced using either axis, which is used by the code building hatMappingInput.
-			n.absMap[code] = hatCount
-			code++
-			n.absMap[code] = hatCount
-			hatCount++
+			// Assign the same hat index to both X and Y axes of the pair, even if only Y is advertised.
+			pairBase := _ABS_HAT0X + ((code - _ABS_HAT0X) &^ 1)
+			if n.absMap[pairBase] < 0 {
+				if hatCount >= len(n.hats) {
+					continue
+				}
+				n.absMap[pairBase] = hatCount
+				n.absMap[pairBase+1] = hatCount
+				hatCount++
+			}
 			continue
 		}
 		if err := ioctl(n.fd, uint(_EVIOCGABS(uint(code))), unsafe.Pointer(&n.absInfo[code])); err != nil {
+			if err == unix.ENODEV || err == unix.ENOENT {
+				return nil
+			}
 			return fmt.Errorf("gamepad: ioctl for an abs at openGamepad failed: %w", err)
 		}
 		n.absMap[code] = axisCount
@@ -247,28 +259,42 @@ func (*nativeGamepadsImpl) openGamepad(gamepads *gamepads, path string) (err err
 	n.computeStandardLayout(id.vendor)
 
 	if err := n.pollAbsState(); err != nil {
+		if errors.Is(err, unix.ENODEV) || errors.Is(err, unix.ENOENT) {
+			return nil
+		}
 		return err
 	}
+
+	// Register only after all ioctls succeed so an error above closes fd once via defer without
+	// leaking a half-initialized Gamepad or double-closing fd via AddCleanup.
+	gp := gamepads.add(name, sdlID)
+	gp.native = n
+	registered = true
+	runtime.AddCleanup(gp, func(n *nativeGamepadImpl) {
+		n.close()
+	}, n)
 
 	return nil
 }
 
 func (g *nativeGamepadsImpl) update(gamepads *gamepads) error {
-	if g.inotify <= 0 {
+	if g.inotify < 0 {
 		return nil
 	}
 
-	buf := make([]byte, 16384)
-	n, err := unix.Read(g.inotify, buf[:])
+	if len(g.inotifyBuf) == 0 {
+		g.inotifyBuf = make([]byte, 16384)
+	}
+	n, err := unix.Read(g.inotify, g.inotifyBuf)
 	if err != nil {
 		if err == unix.EAGAIN {
 			return nil
 		}
 		return fmt.Errorf("gamepad: Read failed: %w", err)
 	}
-	buf = buf[:n]
+	buf := g.inotifyBuf[:n]
 
-	for len(buf) > 0 {
+	for len(buf) >= 16 {
 		e := unix.InotifyEvent{
 			Wd:     int32(buf[0]) | int32(buf[1])<<8 | int32(buf[2])<<16 | int32(buf[3])<<24,
 			Mask:   uint32(buf[4]) | uint32(buf[5])<<8 | uint32(buf[6])<<16 | uint32(buf[7])<<24,
@@ -279,7 +305,10 @@ func (g *nativeGamepadsImpl) update(gamepads *gamepads) error {
 			buf = buf[16:]
 			continue
 		}
-		name := unix.ByteSliceToString(buf[16 : 16+e.Len-1]) // len includes the null terminate.
+		if uint64(16)+uint64(e.Len) > uint64(len(buf)) {
+			break
+		}
+		name := unix.ByteSliceToString(buf[16 : 16+e.Len])
 		buf = buf[16+e.Len:]
 		if !reEvent.MatchString(name) {
 			continue
@@ -313,12 +342,13 @@ func (g *nativeGamepadsImpl) update(gamepads *gamepads) error {
 }
 
 type nativeGamepadImpl struct {
-	fd      int
-	path    string
-	keyMap  [_KEY_CNT - _BTN_MISC]int
-	absMap  [_ABS_CNT]int
-	absInfo [_ABS_CNT]input_absinfo
-	dropped bool
+	fd         int
+	path       string
+	keyMap     [_KEY_CNT - _BTN_MISC]int
+	absMap     [_ABS_CNT]int
+	absPresent [_ABS_CNT]bool
+	absInfo    [_ABS_CNT]input_absinfo
+	dropped    bool
 
 	supportsRumble bool
 	effectID       int16
@@ -336,30 +366,36 @@ type nativeGamepadImpl struct {
 }
 
 func (g *nativeGamepadImpl) close() {
-	if g.fd != 0 {
+	if g.fd >= 0 {
 		_ = unix.Close(g.fd)
+		g.fd = -1
 	}
-	g.fd = 0
 }
 
-func (g *nativeGamepadImpl) update(gamepad *gamepads) error {
-	if g.fd == 0 {
+func (g *nativeGamepadImpl) update(gamepads *gamepads) error {
+	if g.fd < 0 {
 		return nil
 	}
 
+	var buf [unsafe.Sizeof(input_event{})]byte
 	for {
-		buf := make([]byte, unsafe.Sizeof(input_event{}))
-		// TODO: Should the returned byte count be cared?
-		if _, err := unix.Read(g.fd, buf); err != nil {
+		n, err := unix.Read(g.fd, buf[:])
+		if err != nil {
 			if err == unix.EAGAIN {
 				break
 			}
 			// Disconnected
 			if err == unix.ENODEV {
 				g.close()
+				gamepads.remove(func(gamepad *Gamepad) bool {
+					return gamepad.native == g
+				})
 				return nil
 			}
 			return fmt.Errorf("gamepad: Read failed: %w", err)
+		}
+		if n < len(buf) {
+			break
 		}
 
 		const (
@@ -381,9 +417,23 @@ func (g *nativeGamepadImpl) update(gamepad *gamepads) error {
 			// Ignore events through the next SYN_REPORT, then restore the device state.
 			if e.typ == unix.EV_SYN && e.code == _SYN_REPORT {
 				if err := g.pollAbsState(); err != nil {
+					if errors.Is(err, unix.ENODEV) {
+						g.close()
+						gamepads.remove(func(gamepad *Gamepad) bool {
+							return gamepad.native == g
+						})
+						return nil
+					}
 					return fmt.Errorf("gamepad: poll absolute state: %w", err)
 				}
 				if err := g.pollKeyState(); err != nil {
+					if errors.Is(err, unix.ENODEV) {
+						g.close()
+						gamepads.remove(func(gamepad *Gamepad) bool {
+							return gamepad.native == g
+						})
+						return nil
+					}
 					return fmt.Errorf("gamepad: poll key state: %w", err)
 				}
 				g.dropped = false
@@ -422,7 +472,7 @@ func (g *nativeGamepadImpl) pollKeyState() error {
 
 func (g *nativeGamepadImpl) pollAbsState() error {
 	for code := range _ABS_CNT {
-		if g.absMap[code] < 0 {
+		if g.absMap[code] < 0 || !g.absPresent[code] {
 			continue
 		}
 		if err := ioctl(g.fd, uint(_EVIOCGABS(uint(code))), unsafe.Pointer(&g.absInfo[code])); err != nil {
@@ -666,11 +716,11 @@ func (g *nativeGamepadImpl) hatState(hat int) int {
 }
 
 func (g *nativeGamepadImpl) vibrate(duration time.Duration, strongMagnitude float64, weakMagnitude float64) {
-	if !g.supportsRumble || g.fd == 0 {
+	if !g.supportsRumble || g.fd < 0 {
 		return
 	}
 
-	if strongMagnitude <= 0 && weakMagnitude <= 0 {
+	if !(strongMagnitude > 0) && !(weakMagnitude > 0) {
 		g.writeFFEvent(0)
 		return
 	}
@@ -705,7 +755,7 @@ func (g *nativeGamepadImpl) vibrate(duration time.Duration, strongMagnitude floa
 // writeFFEvent starts (value 1) or stops (value 0) playing the uploaded force
 // feedback effect. It does nothing when no effect has been uploaded.
 func (g *nativeGamepadImpl) writeFFEvent(value int32) {
-	if g.effectID < 0 {
+	if g.effectID < 0 || g.fd < 0 {
 		return
 	}
 	e := input_event{

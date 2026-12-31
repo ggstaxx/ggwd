@@ -16,6 +16,7 @@ package textinput
 
 import (
 	"image"
+	"unicode/utf8"
 )
 
 // Composer drives an IME loop for a single text-input target. It owns
@@ -199,23 +200,30 @@ func (c *Composer) Update() (handled bool, err error) {
 			c.s = sess
 		}
 
-		if err = c.s.Update(); err != nil {
-			c.s = nil
+		s := c.s
+		if err = s.Update(); err != nil {
+			if c.s == s {
+				c.s = nil
+			}
 			c.dispatchEmptyComposition()
 			return handled, err
 		}
 
-		if c.s.IsCommitted() {
+		if s.IsCommitted() {
+			commit := s.Commit()
+			passthrough := s.IsCommittedWithPassthroughKey()
+			endedByUser := s.IsClosedByUser()
+			if c.s == s {
+				c.s = nil
+			}
 			if c.OnCommit != nil {
-				c.OnCommit(c.s.Commit())
+				c.OnCommit(commit)
 			}
 			c.dispatchEmptyComposition()
 			// A commit whose key passes through to the game leaves handled false.
-			if !c.s.IsCommittedWithPassthroughKey() {
+			if !passthrough {
 				handled = true
 			}
-			endedByUser := c.s.IsClosedByUser()
-			c.s = nil
 			if endedByUser {
 				c.dispatchEndByUser()
 				break
@@ -223,14 +231,20 @@ func (c *Composer) Update() (handled bool, err error) {
 			continue
 		}
 
-		if c.s.IsClosed() {
+		if s.IsClosed() {
+			endedByUser := s.IsClosedByUser()
+			var pendingCommit *Commit
 			// The user's ending discards no composition: what the user last saw
 			// is committed, as Confirm does.
-			if c.s.IsClosedByUser() && c.OnCommit != nil && c.s.loadComposition().text != "" {
-				c.OnCommit(c.s.compositionAsCommit())
+			if endedByUser && c.OnCommit != nil && s.loadComposition().text != "" {
+				pendingCommit = s.compositionAsCommit()
 			}
-			endedByUser := c.s.IsClosedByUser()
-			c.s = nil
+			if c.s == s {
+				c.s = nil
+			}
+			if pendingCommit != nil {
+				c.OnCommit(pendingCommit)
+			}
 			c.dispatchEmptyComposition()
 			if endedByUser {
 				c.dispatchEndByUser()
@@ -239,8 +253,10 @@ func (c *Composer) Update() (handled bool, err error) {
 		}
 
 		// Active session: composing or idle.
-		c.dispatchComposition(c.s.Composition())
-		if c.s.IsCompositing() {
+		comp := s.Composition()
+		compositing := s.IsCompositing()
+		c.dispatchComposition(comp)
+		if compositing {
 			handled = true
 		}
 		break
@@ -267,14 +283,15 @@ func (c *Composer) Cancel() {
 // end ends the current session if any, committing an in-progress
 // composition through OnCommit only when commit is true.
 func (c *Composer) end(commit bool) {
-	if c.s == nil {
+	s := c.s
+	if s == nil {
 		return
 	}
-	if commit && c.OnCommit != nil && c.s.loadComposition().text != "" {
-		c.OnCommit(c.s.compositionAsCommit())
-	}
-	c.s.Cancel()
 	c.s = nil
+	if commit && c.OnCommit != nil && s.loadComposition().text != "" {
+		c.OnCommit(s.compositionAsCommit())
+	}
+	s.Cancel()
 	c.dispatchEmptyComposition()
 }
 
@@ -306,7 +323,10 @@ func Rebase(c *Composer, before, after string) {
 	if c == nil || c.s == nil || c.s.IsClosed() {
 		return
 	}
-	c.s.textBeforeCaret, c.s.textAfterCaret = before, after
+	if !utf8.ValidString(before) || !utf8.ValidString(after) {
+		return
+	}
+	c.s.setSurroundingText(before, after)
 	if r, ok := theTextInput.backend().(contextRebaser); ok {
 		r.rebaseContext(before, after)
 	}

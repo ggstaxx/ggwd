@@ -37,6 +37,7 @@ var (
 	class_CHHapticPattern          objc.Class
 	class_CHHapticDynamicParameter objc.Class
 	class_NSArray                  objc.Class
+	class_NSAutoreleasePool        objc.Class
 )
 
 // ObjC selectors for CoreHaptics.
@@ -60,6 +61,7 @@ var (
 	sel_init                                               objc.SEL
 	sel_arrayWithObjects_count                             objc.SEL
 	sel_array                                              objc.SEL
+	sel_drain                                              objc.SEL
 )
 
 // CoreHaptics string/float constants (loaded from framework symbols).
@@ -95,6 +97,7 @@ func init() {
 	class_CHHapticPattern = objc.GetClass("CHHapticPattern")
 	class_CHHapticDynamicParameter = objc.GetClass("CHHapticDynamicParameter")
 	class_NSArray = objc.GetClass("NSArray")
+	class_NSAutoreleasePool = objc.GetClass("NSAutoreleasePool")
 
 	sel_haptics = objc.RegisterName("haptics")
 	sel_createEngineWithLocality = objc.RegisterName("createEngineWithLocality:")
@@ -115,6 +118,7 @@ func init() {
 	sel_init = objc.RegisterName("init")
 	sel_arrayWithObjects_count = objc.RegisterName("arrayWithObjects:count:")
 	sel_array = objc.RegisterName("array")
+	sel_drain = objc.RegisterName("drain")
 
 	// Load string constants from GameController framework.
 	gc, err := purego.Dlopen("/System/Library/Frameworks/GameController.framework/GameController", purego.RTLD_LAZY|purego.RTLD_GLOBAL)
@@ -153,6 +157,8 @@ func createGCRumbleMotor(controller uintptr, which int) *rumbleMotor {
 	if !coreHapticsAvailable {
 		return nil
 	}
+	pool := objc.ID(class_NSAutoreleasePool).Send(sel_alloc).Send(sel_init)
+	defer pool.Send(sel_drain)
 
 	controllerObj := objc.ID(controller)
 	haptics := controllerObj.Send(sel_haptics)
@@ -277,27 +283,36 @@ func vibrateMotor(motor *rumbleMotor, intensity float64) {
 	if motor == nil || !coreHapticsAvailable {
 		return
 	}
+	pool := objc.ID(class_NSAutoreleasePool).Send(sel_alloc).Send(sel_init)
+	defer pool.Send(sel_drain)
 
 	var nsError objc.ID
 
-	if intensity <= 0 {
+	if !(intensity > 0) {
 		if motor.active {
 			motor.player.Send(sel_stopAtTime_error, float64(0), unsafe.Pointer(&nsError))
 			motor.active = false
 		}
-	} else {
-		// Create a dynamic parameter to control intensity.
-		param := objc.ID(class_CHHapticDynamicParameter).Send(sel_alloc).Send(
-			sel_initWithParameterID_value_relativeTime,
-			chHapticDynamicParameterIDHapticIntensityCtrl,
-			float32(intensity),
-			float64(0), // relativeTime
-		)
-		paramArray := makeNSArray(param)
-		motor.player.Send(sel_sendParameters_atTime_error, paramArray, float64(0), unsafe.Pointer(&nsError))
-		param.Send(sel_release)
-		if !motor.active {
-			motor.player.Send(sel_startAtTime_error, float64(0), unsafe.Pointer(&nsError))
+		return
+	}
+	if intensity > 1 {
+		intensity = 1
+	}
+
+	// Create a dynamic parameter to control intensity.
+	param := objc.ID(class_CHHapticDynamicParameter).Send(sel_alloc).Send(
+		sel_initWithParameterID_value_relativeTime,
+		chHapticDynamicParameterIDHapticIntensityCtrl,
+		float32(intensity),
+		float64(0), // relativeTime
+	)
+	paramArray := makeNSArray(param)
+	motor.player.Send(sel_sendParameters_atTime_error, paramArray, float64(0), unsafe.Pointer(&nsError))
+	param.Send(sel_release)
+	if !motor.active {
+		nsError = 0
+		motor.player.Send(sel_startAtTime_error, float64(0), unsafe.Pointer(&nsError))
+		if nsError == 0 {
 			motor.active = true
 		}
 	}

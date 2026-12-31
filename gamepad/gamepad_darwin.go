@@ -36,13 +36,17 @@ func newNativeGamepadsImpl() nativeGamepads {
 // nativeGamepadsDarwin composes the GameController and IOKit backends. gc is always
 // set; iokit is nil on iOS, where IOKit is unavailable.
 type nativeGamepadsDarwin struct {
-	gc    nativeGamepads
-	iokit nativeGamepads
+	gc       nativeGamepads
+	iokit    nativeGamepads
+	gcInited bool
 }
 
 func (g *nativeGamepadsDarwin) init(gamepads *gamepads) error {
-	if err := g.gc.init(gamepads); err != nil {
-		return err
+	if !g.gcInited {
+		if err := g.gc.init(gamepads); err != nil {
+			return err
+		}
+		g.gcInited = true
 	}
 	if g.iokit != nil {
 		if err := g.iokit.init(gamepads); err != nil {

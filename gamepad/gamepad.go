@@ -236,7 +236,7 @@ type axisMappingInput struct {
 }
 
 func (a axisMappingInput) Pressed() bool {
-	return a.g.axisValue(a.axis) > gamepaddb.ButtonPressedThreshold
+	return a.Value() > gamepaddb.ButtonPressedThreshold
 }
 
 func (a axisMappingInput) Value() float64 {
@@ -341,7 +341,7 @@ func (g gamepadUnderLock) Hat(index int) int {
 // Name is concurrent-safe.
 func (g *Gamepad) Name() string {
 	// This is immutable and doesn't have to be protected by a mutex.
-	if name := gamepaddb.Name(g.sdlID); name != "" {
+	if name := gamepaddb.Name(g.sdlID); name != "" && name != "*" {
 		return name
 	}
 	return g.name

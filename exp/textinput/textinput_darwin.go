@@ -138,7 +138,13 @@ func (t *textInputImpl) start(bounds image.Rectangle) (<-chan textInputState, fu
 
 	tc := getTextInputClient()
 	window := idNSApplication.Send(sel_sharedApplication).Send(sel_mainWindow)
+	if window == 0 {
+		return nil, nil
+	}
 	contentView := window.Send(sel_contentView)
+	if contentView == 0 {
+		return nil, nil
+	}
 	contentView.Send(sel_addSubview, tc)
 	window.Send(sel_makeFirstResponder, tc)
 
@@ -263,9 +269,8 @@ type lineView struct {
 
 // newLineView builds a lineView for session s.
 func newLineView(s *session) lineView {
-	composition := s.loadComposition().text
-	prefix := s.textBeforeCaret
-	suffix := s.textAfterCaret
+	comp, prefix, suffix := s.loadCompositionAndSurrounding()
+	composition := comp.text
 	return lineView{
 		prefix:                prefix,
 		marked:                composition,
@@ -373,8 +378,21 @@ func setMarkedText(_ objc.ID, _ objc.SEL, str objc.ID, selectedRange nsRange, re
 
 	t := cstrings.NSStringToString(str)
 
-	startInBytes := convertUTF16CountToByteCount(t, int(selectedRange.location))
-	endInBytes := convertUTF16CountToByteCount(t, int(selectedRange.location+selectedRange.length))
+	startInBytes, endInBytes := 0, 0
+	if selectedRange.location < nsNotFound {
+		startInBytes = convertUTF16CountToByteCount(t, int(selectedRange.location))
+		if selectedRange.length <= nsNotFound-selectedRange.location {
+			endInBytes = convertUTF16CountToByteCount(t, int(selectedRange.location+selectedRange.length))
+		} else {
+			endInBytes = len(t)
+		}
+		if startInBytes < 0 {
+			startInBytes = len(t)
+		}
+		if endInBytes < startInBytes {
+			endInBytes = startInBytes
+		}
+	}
 	theTextInputImpl.update(t, startInBytes, endInBytes, noReplacement, noReplacement, commitNone)
 }
 
@@ -411,7 +429,10 @@ func insertText(_ objc.ID, _ objc.SEL, str objc.ID, replacementRange nsRange) {
 			return
 		}
 		startUTF16 := int(replacementRange.location)
-		endUTF16 := int(replacementRange.location + replacementRange.length)
+		endUTF16 := math.MaxInt
+		if replacementRange.length <= nsNotFound-replacementRange.location {
+			endUTF16 = int(replacementRange.location + replacementRange.length)
+		}
 		// A range overlapping the marked region expands to cover the whole
 		// region: the marked text is not present in the underlying buffer,
 		// so its boundaries are selectionStart and selectionEnd.
@@ -446,6 +467,9 @@ func firstRectForCharacterRange(self objc.ID, _ objc.SEL, rang nsRange, actualRa
 	}
 
 	window := self.Send(sel_window)
+	if window == 0 {
+		return nsRect{}
+	}
 	frame := objc.Send[nsRect](self, sel_frame)
 	return objc.Send[nsRect](window, sel_convertRectToScreen, frame)
 }

@@ -151,6 +151,10 @@ var (
 	sel_count                                      objc.SEL
 	sel_objectAtIndex                              objc.SEL
 	sel_supportsHIDDevice                          objc.SEL
+	sel_gcRetain                                   objc.SEL
+	sel_gcRelease                                  objc.SEL
+
+	msgSendFloat32 func(objc.ID, objc.SEL) float32
 )
 
 // GC notification and input string constants (loaded from framework symbols).
@@ -218,6 +222,12 @@ func init() {
 	sel_count = objc.RegisterName("count")
 	sel_objectAtIndex = objc.RegisterName("objectAtIndex:")
 	sel_supportsHIDDevice = objc.RegisterName("supportsHIDDevice:")
+	sel_gcRetain = objc.RegisterName("retain")
+	sel_gcRelease = objc.RegisterName("release")
+
+	if libobjc, err := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_LAZY|purego.RTLD_GLOBAL); err == nil {
+		purego.RegisterLibFunc(&msgSendFloat32, libobjc, "objc_msgSend")
+	}
 
 	// Load notification name symbols (NSString* globals).
 	connectPtr, err := purego.Dlsym(gc, "GCControllerDidConnectNotification")
@@ -257,8 +267,8 @@ func nsStringEquals(nsStr objc.ID, s string) bool {
 	}
 	classNSString := objc.GetClass("NSString")
 	goNSStr := objc.ID(classNSString).Send(sel_alloc).Send(sel_initWithUTF8String, s+"\x00")
-	defer goNSStr.Send(objc.RegisterName("release"))
-	return nsStr.Send(sel_isEqualToString, goNSStr) != 0
+	defer goNSStr.Send(sel_gcRelease)
+	return byte(nsStr.Send(sel_isEqualToString, goNSStr)) != 0
 }
 
 // getControllerPropertyFromController extracts controller properties via ObjC.
@@ -425,12 +435,21 @@ func getControllerPropertyFromController(controller objc.ID) controllerProperty 
 
 // getAxisValue reads a float value from an ObjC axis element (returns the raw float32 value from the `value` property).
 func getAxisValue(element objc.ID) float32 {
+	if element == 0 {
+		return 0
+	}
+	if msgSendFloat32 != nil {
+		return msgSendFloat32(element, sel_value)
+	}
 	return objc.Send[float32](element, sel_value)
 }
 
 // getIsPressed reads the boolean isPressed property from an ObjC button element.
 func getIsPressed(element objc.ID) bool {
-	return element.Send(sel_isPressed) != 0
+	if element == 0 {
+		return false
+	}
+	return byte(element.Send(sel_isPressed)) != 0
 }
 
 // getHatState reads the hat state from a GCControllerDirectionPad.
@@ -539,19 +558,25 @@ func getControllerStateGC(controllerPtr uintptr, buttonMask uint32, nHats int,
 }
 
 // addController queues a GCController to be registered by the next update. The properties are read
-// here, while the controller is known to be alive.
+// here, while the controller is known to be alive, and the controller is retained until it is
+// unregistered so polling cannot use-after-free a disconnected GCController.
 func addController(controller objc.ID) {
+	if controller == 0 {
+		return
+	}
 	// Ignore if the controller is not an actual controller (e.g., Siri Remote).
 	if controller.Send(sel_extendedGamepad) == 0 && controller.Send(sel_microGamepad) != 0 {
 		return
 	}
 
 	prop := getControllerPropertyFromController(controller)
+	controller.Send(sel_gcRetain)
 
 	theGCGamepads.controllersMu.Lock()
 	defer theGCGamepads.controllersMu.Unlock()
 
-	theGCGamepads.controllersToAdd = append(theGCGamepads.controllersToAdd, gcControllerToAdd{
+	theGCGamepads.events = append(theGCGamepads.events, gcControllerEvent{
+		add:        true,
 		controller: uintptr(controller),
 		prop:       prop,
 	})
@@ -559,20 +584,40 @@ func addController(controller objc.ID) {
 
 // removeController queues a GCController to be unregistered by the next update.
 func removeController(controller objc.ID) {
+	if controller == 0 {
+		return
+	}
 	theGCGamepads.controllersMu.Lock()
 	defer theGCGamepads.controllersMu.Unlock()
 
-	theGCGamepads.controllersToRemove = append(theGCGamepads.controllersToRemove, uintptr(controller))
+	theGCGamepads.events = append(theGCGamepads.events, gcControllerEvent{
+		add:        false,
+		controller: uintptr(controller),
+	})
+}
+
+func releaseGCController(controller uintptr) {
+	if controller != 0 {
+		objc.ID(controller).Send(sel_gcRelease)
+	}
 }
 
 // addGCGamepad adds a GameController gamepad to the gamepad list. g.m must be held.
+// Ownership of the caller's retain on controller transfers to the Gamepad (or is released on duplicate).
 func (g *gamepads) addGCGamepad(controller uintptr, prop controllerProperty) {
+	if g.find(func(gamepad *Gamepad) bool {
+		gc, ok := gamepad.native.(*nativeGamepadGC)
+		return ok && gc.controller == controller
+	}) != nil {
+		releaseGCController(controller)
+		return
+	}
 	sdlID := hex.EncodeToString(prop.guid[:])
 	gp := g.add(prop.name, sdlID)
 	gp.native = &nativeGamepadGC{
 		controller:           controller,
 		axes:                 make([]float64, prop.nAxes),
-		buttons:              make([]bool, prop.nButtons+prop.nHats*4),
+		buttons:              make([]bool, prop.nButtons),
 		hats:                 make([]int, prop.nHats),
 		buttonMask:           prop.buttonMask,
 		hasDualshockTouchpad: prop.hasDualshockTouchpad,
@@ -606,10 +651,10 @@ func gcSupportsHIDDevice(device _IOHIDDeviceRef) bool {
 		return false
 	}
 	gcClass := objc.ID(class_GCController)
-	if gcClass.Send(sel_respondsToSelector, sel_supportsHIDDevice) == 0 {
+	if byte(gcClass.Send(sel_respondsToSelector, sel_supportsHIDDevice)) == 0 {
 		return false
 	}
-	return gcClass.Send(sel_supportsHIDDevice, uintptr(device)) != 0
+	return byte(gcClass.Send(sel_supportsHIDDevice, uintptr(device))) != 0
 }
 
 func initializeGCGamepads() {
@@ -655,21 +700,14 @@ func initializeGCGamepads() {
 }
 
 func (g *nativeGamepadGC) updateGCGamepad() {
+	if g.controller == 0 {
+		return
+	}
 	state := getControllerStateGC(g.controller, g.buttonMask, len(g.hats),
 		g.hasDualshockTouchpad, g.hasXboxPaddles, g.hasXboxShareButton)
 
-	nButtons := len(g.buttons) - len(g.hats)*4
-	for i := range nButtons {
+	for i := range g.buttons {
 		g.buttons[i] = state.buttons[i] != 0
-	}
-
-	// Follow the GLFW way to process hats.
-	if len(g.hats) > 0 {
-		base := len(g.buttons) - len(g.hats)*4
-		g.buttons[base] = state.hat&0x01 != 0
-		g.buttons[base+1] = state.hat&0x02 != 0
-		g.buttons[base+2] = state.hat&0x04 != 0
-		g.buttons[base+3] = state.hat&0x08 != 0
 	}
 
 	for i := range g.axes {

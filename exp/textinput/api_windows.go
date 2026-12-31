@@ -15,7 +15,6 @@
 package textinput
 
 import (
-	"errors"
 	"fmt"
 	"runtime"
 	"structs"
@@ -78,14 +77,17 @@ type _RECT struct {
 }
 
 var (
-	imm32  = windows.NewLazySystemDLL("imm32.dll")
-	user32 = windows.NewLazySystemDLL("user32.dll")
+	imm32    = windows.NewLazySystemDLL("imm32.dll")
+	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
+	user32   = windows.NewLazySystemDLL("user32.dll")
 
 	procImmAssociateContext      = imm32.NewProc("ImmAssociateContext")
 	procImmGetCompositionStringW = imm32.NewProc("ImmGetCompositionStringW")
 	procImmGetContext            = imm32.NewProc("ImmGetContext")
 	procImmReleaseContext        = imm32.NewProc("ImmReleaseContext")
 	procImmSetCandidateWindow    = imm32.NewProc("ImmSetCandidateWindow")
+
+	procSetLastError = kernel32.NewProc("SetLastError")
 
 	procCallWindowProcW   = user32.NewProc("CallWindowProcW")
 	procGetActiveWindow   = user32.NewProc("GetActiveWindow")
@@ -104,10 +106,9 @@ func _GetActiveWindow() windows.HWND {
 }
 
 func _ImmAssociateContext(hwnd windows.HWND, hIMC uintptr) (uintptr, error) {
-	r, _, e := procImmAssociateContext.Call(uintptr(hwnd), hIMC)
-	if e != nil && !errors.Is(e, windows.ERROR_SUCCESS) {
-		return 0, fmt.Errorf("textinput: ImmAssociateContext failed: error code: %w", e)
-	}
+	// ImmAssociateContext returns the previous HIMC (which may legitimately be 0) and does
+	// not document SetLastError semantics; inspecting stale GetLastError causes false failures.
+	r, _, _ := procImmAssociateContext.Call(uintptr(hwnd), hIMC)
 	return r, nil
 }
 
@@ -116,9 +117,10 @@ func _ImmGetCompositionStringW[T byte | uint16 | uint32](unnamedParam1 _HIMC, un
 	if len(lpBuf) > 0 {
 		p = unsafe.Pointer(&lpBuf[0])
 	}
-	r, _, e := procImmGetCompositionStringW.Call(uintptr(unnamedParam1), uintptr(unnamedParam2), uintptr(p), uintptr(len(lpBuf))*unsafe.Sizeof(T(0)))
+	r, _, _ := procImmGetCompositionStringW.Call(uintptr(unnamedParam1), uintptr(unnamedParam2), uintptr(p), uintptr(len(lpBuf))*unsafe.Sizeof(T(0)))
 	runtime.KeepAlive(lpBuf)
-	// The return value is a LONG, so check the sign as a signed 32-bit integer.
+	// The return value is a LONG; negative values report IMM_ERROR_* codes, while non-negative
+	// values are byte counts (ImmGetCompositionStringW does not clear GetLastError on success).
 	if size := int32(r); size < 0 {
 		// IMM_ERROR_NODATA indicates that the requested information is not in the input context.
 		// This is an absence of data rather than a failure.
@@ -126,9 +128,6 @@ func _ImmGetCompositionStringW[T byte | uint16 | uint32](unnamedParam1 _HIMC, un
 			return 0, nil
 		}
 		return 0, fmt.Errorf("textinput: ImmGetCompositionStringW failed: %d", size)
-	}
-	if e != nil && e != windows.ERROR_SUCCESS {
-		return 0, fmt.Errorf("textinput: ImmGetCompositionStringW failed: %w", e)
 	}
 	return uint32(r), nil
 }
@@ -186,6 +185,7 @@ func _SetWindowLongPtrW(hWnd windows.HWND, nIndex int32, dwNewLong uintptr) (uin
 		// 32-Bit Windows.
 		p = procSetWindowLongW
 	}
+	_, _, _ = procSetLastError.Call(0)
 	h, _, e := p.Call(uintptr(hWnd), uintptr(nIndex), dwNewLong)
 	if h == 0 {
 		if e != nil && e != windows.ERROR_SUCCESS {

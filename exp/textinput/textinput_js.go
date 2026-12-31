@@ -97,6 +97,7 @@ func newTextareaElement(id string) js.Value {
 	e.Set("spellcheck", false)
 	e.Set("translate", "no")
 	e.Set("wrap", "off")
+	e.Set("tabIndex", -1)
 
 	style := e.Get("style")
 	style.Set("position", "absolute")
@@ -107,7 +108,6 @@ func newTextareaElement(id string) js.Value {
 	style.Set("cursor", "normal")
 	style.Set("pointerEvents", "none")
 	style.Set("overflow", "hidden")
-	style.Set("tabindex", "-1")
 	style.Set("width", "1px")
 	style.Set("height", "1px")
 	return e
@@ -115,7 +115,7 @@ func newTextareaElement(id string) js.Value {
 
 func (t *textInputImpl) init() {
 	body := document.Get("body")
-	if w := js.Global().Get("window"); !body.Truthy() && w.Truthy() {
+	if w := js.Global().Get("window"); !body.Truthy() && w.Truthy() && document.Get("readyState").String() != "complete" {
 		loaded := make(chan struct{})
 		onLoad := js.FuncOf(func(this js.Value, args []js.Value) any {
 			close(loaded)
