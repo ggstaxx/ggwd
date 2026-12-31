@@ -17,6 +17,7 @@
 package colormode
 
 import (
+	"runtime"
 	"strings"
 
 	"github.com/ebitengine/purego/cstrings"
@@ -56,6 +57,13 @@ func systemColorModeOnThread() ColorMode {
 	// See also:
 	// * https://developer.apple.com/documentation/appkit/nsapplication/effectiveappearance?language=objc
 	// * https://go.dev/wiki/MinimumRequirements
+	//
+	// NSAutoreleasePool is bound to the OS thread that created it; lock the
+	// goroutine to its OS thread until the pool has drained so Go scheduler
+	// migration cannot drain the pool on a different thread and crash.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	pool := idNSAutoreleasePool.Send(sel_alloc).Send(sel_init)
 	defer pool.Send(sel_drain)
 

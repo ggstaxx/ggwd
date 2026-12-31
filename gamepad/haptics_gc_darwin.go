@@ -16,6 +16,7 @@ package gamepad
 
 import (
 	"math"
+	"runtime"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -157,6 +158,9 @@ func createGCRumbleMotor(controller uintptr, which int) *rumbleMotor {
 	if !coreHapticsAvailable {
 		return nil
 	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	pool := objc.ID(class_NSAutoreleasePool).Send(sel_alloc).Send(sel_init)
 	defer pool.Send(sel_drain)
 
@@ -283,6 +287,9 @@ func vibrateMotor(motor *rumbleMotor, intensity float64) {
 	if motor == nil || !coreHapticsAvailable {
 		return
 	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
 	pool := objc.ID(class_NSAutoreleasePool).Send(sel_alloc).Send(sel_init)
 	defer pool.Send(sel_drain)
 
