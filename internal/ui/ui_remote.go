@@ -107,6 +107,11 @@ type remoteUI struct {
 	pendingMenuUpdates  []*remote.UpdateMenuItem
 	pendingTrays        []remote.Message
 	menuSelected        []int
+	pendingDragEnds     []pendingDragEnd
+	pendingSemWanted    []remote.SemanticsWanted
+	pendingSemActions   []remote.PerformAction
+	semHandlers         map[uint32]remoteSemHandler
+	semWantedState      map[uint32]bool
 
 	// busy is which of the shared memory's two slots hold a batch the viewer has not acked yet,
 	// busySeq is the batch Seq occupying each slot, and busyInput is the input the frame answers.
@@ -125,6 +130,25 @@ type remoteUI struct {
 	clipboardClosed bool
 	clipboardSeq    uint64
 	clipboardWait   map[uint64]chan *remote.ClipboardText
+
+	// ctxMenu holds in-flight ShowContextMenu requests waiting for ContextMenuResult.
+	ctxMenuM      sync.Mutex
+	ctxMenuClosed bool
+	ctxMenuSeq    uint64
+	ctxMenuWait   map[uint64]chan *remote.ContextMenuResult
+
+	// dialog holds in-flight ShowDialog requests waiting for DialogResult.
+	dialogM      sync.Mutex
+	dialogClosed bool
+	dialogSeq    uint64
+	dialogWait   map[uint64]chan *remote.DialogResult
+
+	// drag holds in-flight StartFileDrag requests and active drag completion callbacks.
+	dragM         sync.Mutex
+	dragClosed    bool
+	dragSeq       uint64
+	dragStartWait map[uint64]chan *remote.FileDragStarted
+	dragEnd       map[uint64]func(dropped bool)
 
 	// readDone is closed when the background r.read() goroutine exits.
 	readDone chan struct{}
@@ -429,7 +453,8 @@ func (r *remoteUI) eventsPending() bool {
 func (r *remoteUI) menuActionsPending() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return len(r.menuSelected) > 0
+	return len(r.menuSelected) > 0 || len(r.pendingDragEnds) > 0 ||
+		len(r.pendingSemWanted) > 0 || len(r.pendingSemActions) > 0
 }
 
 func (r *remoteUI) closesPending() bool {
@@ -443,16 +468,43 @@ func (r *remoteUI) dispatchMenuActions() {
 		r.mu.Lock()
 		ids := r.menuSelected
 		r.menuSelected = nil
+		drags := r.pendingDragEnds
+		r.pendingDragEnds = nil
+		wanted := r.pendingSemWanted
+		r.pendingSemWanted = nil
+		actions := r.pendingSemActions
+		r.pendingSemActions = nil
 		r.mu.Unlock()
-		if len(ids) == 0 {
+		if len(ids) == 0 && len(drags) == 0 && len(wanted) == 0 && len(actions) == 0 {
 			return
 		}
-		fn := r.remoteMenuHandler()
-		if fn == nil {
-			continue
+		if len(ids) > 0 {
+			if fn := r.remoteMenuHandler(); fn != nil {
+				for _, id := range ids {
+					fn(id)
+				}
+			}
 		}
-		for _, id := range ids {
-			fn(id)
+		for _, d := range drags {
+			if d.fn != nil {
+				d.fn(d.dropped)
+			}
+		}
+		for _, w := range wanted {
+			r.mu.Lock()
+			h := r.semHandlers[w.WindowID]
+			r.mu.Unlock()
+			if h.onWanted != nil {
+				h.onWanted(w.Active)
+			}
+		}
+		for _, a := range actions {
+			r.mu.Lock()
+			h := r.semHandlers[a.WindowID]
+			r.mu.Unlock()
+			if h.onAction != nil {
+				h.onAction(a.Data)
+			}
 		}
 	}
 }
@@ -827,6 +879,51 @@ func (r *remoteUI) read() {
 			r.mu.Lock()
 			r.menuSelected = append(r.menuSelected, m.ID)
 			r.mu.Unlock()
+		case *remote.ContextMenuResult:
+			r.ctxMenuM.Lock()
+			if ch := r.ctxMenuWait[m.Seq]; ch != nil {
+				ch <- m
+				delete(r.ctxMenuWait, m.Seq)
+			}
+			r.ctxMenuM.Unlock()
+		case *remote.DialogResult:
+			r.dialogM.Lock()
+			if ch := r.dialogWait[m.Seq]; ch != nil {
+				ch <- m
+				delete(r.dialogWait, m.Seq)
+			}
+			r.dialogM.Unlock()
+		case *remote.FileDragStarted:
+			r.dragM.Lock()
+			if ch := r.dragStartWait[m.Seq]; ch != nil {
+				ch <- m
+				delete(r.dragStartWait, m.Seq)
+			}
+			r.dragM.Unlock()
+		case *remote.FileDragEnded:
+			r.dragM.Lock()
+			fn := r.dragEnd[m.Seq]
+			delete(r.dragEnd, m.Seq)
+			r.dragM.Unlock()
+			if fn != nil {
+				r.mu.Lock()
+				r.pendingDragEnds = append(r.pendingDragEnds, pendingDragEnd{fn: fn, dropped: m.Dropped})
+				r.mu.Unlock()
+			}
+		case *remote.SemanticsWanted:
+			r.mu.Lock()
+			if r.semWantedState == nil {
+				r.semWantedState = map[uint32]bool{}
+			}
+			r.semWantedState[m.WindowID] = m.Active
+			if r.semHandlers[m.WindowID].onWanted != nil {
+				r.pendingSemWanted = append(r.pendingSemWanted, *m)
+			}
+			r.mu.Unlock()
+		case *remote.PerformAction:
+			r.mu.Lock()
+			r.pendingSemActions = append(r.pendingSemActions, *m)
+			r.mu.Unlock()
 		case *remote.AppEvent:
 			switch m.Kind {
 			case remote.AppEventQuit:
@@ -872,6 +969,41 @@ func (r *remoteUI) lost() {
 		delete(r.clipboardWait, seq)
 	}
 	r.clipboardM.Unlock()
+	r.ctxMenuM.Lock()
+	r.ctxMenuClosed = true
+	for seq, ch := range r.ctxMenuWait {
+		close(ch)
+		delete(r.ctxMenuWait, seq)
+	}
+	r.ctxMenuM.Unlock()
+	r.dialogM.Lock()
+	r.dialogClosed = true
+	for seq, ch := range r.dialogWait {
+		close(ch)
+		delete(r.dialogWait, seq)
+	}
+	r.dialogM.Unlock()
+	var droppedDrags []pendingDragEnd
+	r.dragM.Lock()
+	r.dragClosed = true
+	for seq, ch := range r.dragStartWait {
+		close(ch)
+		delete(r.dragStartWait, seq)
+		// Pending start has not returned nil yet, so its onEnd must not fire.
+		delete(r.dragEnd, seq)
+	}
+	for seq, fn := range r.dragEnd {
+		if fn != nil {
+			droppedDrags = append(droppedDrags, pendingDragEnd{fn: fn, dropped: false})
+		}
+		delete(r.dragEnd, seq)
+	}
+	r.dragM.Unlock()
+	if len(droppedDrags) > 0 {
+		r.mu.Lock()
+		r.pendingDragEnds = append(r.pendingDragEnds, droppedDrags...)
+		r.mu.Unlock()
+	}
 	for _, w := range open {
 		if w.closed.CompareAndSwap(false, true) {
 			r.u.pushEvent(ClosedEvent{Window: w})
@@ -1588,6 +1720,217 @@ func (r *remoteUI) connected() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.connReady && !r.gone
+}
+
+type pendingDragEnd struct {
+	fn      func(dropped bool)
+	dropped bool
+}
+
+type remoteSemHandler struct {
+	onWanted func(active bool)
+	onAction func(data []byte)
+}
+
+func remoteWindowID(win AppWindow) uint32 {
+	if rw, ok := win.(*remoteWindow); ok && rw != nil {
+		return rw.id
+	}
+	return 0
+}
+
+func (r *remoteUI) supportsRichRemote() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.connReady && !r.gone && r.protoVersion >= remote.VersionRichRemote
+}
+
+func (r *remoteUI) showContextMenu(win AppWindow, x, y float64, items []RemoteMenuItem) (int, bool) {
+	if !r.supportsRichRemote() || math.IsNaN(x) || math.IsInf(x, 0) || math.IsNaN(y) || math.IsInf(y, 0) {
+		return 0, false
+	}
+	ch := make(chan *remote.ContextMenuResult, 1)
+	r.ctxMenuM.Lock()
+	if r.ctxMenuClosed {
+		r.ctxMenuM.Unlock()
+		return 0, false
+	}
+	r.ctxMenuSeq++
+	seq := r.ctxMenuSeq
+	if r.ctxMenuWait == nil {
+		r.ctxMenuWait = map[uint64]chan *remote.ContextMenuResult{}
+	}
+	r.ctxMenuWait[seq] = ch
+	r.ctxMenuM.Unlock()
+	defer func() {
+		r.ctxMenuM.Lock()
+		delete(r.ctxMenuWait, seq)
+		r.ctxMenuM.Unlock()
+	}()
+	msg := &remote.ShowContextMenu{
+		WindowID: remoteWindowID(win),
+		Seq:      seq,
+		X:        x,
+		Y:        y,
+		Items:    toRemoteMenuItems(items),
+	}
+	if err := r.send(msg); err != nil {
+		return 0, false
+	}
+	res, ok := <-ch
+	if !ok || res == nil || !res.Supported {
+		return 0, false
+	}
+	return int(res.ActionID), true
+}
+
+func (r *remoteUI) showDialog(win AppWindow, req RemoteDialogRequest) (RemoteDialogResult, error) {
+	if !r.supportsRichRemote() {
+		return RemoteDialogResult{}, errors.ErrUnsupported
+	}
+	ch := make(chan *remote.DialogResult, 1)
+	r.dialogM.Lock()
+	if r.dialogClosed {
+		r.dialogM.Unlock()
+		return RemoteDialogResult{}, remote.ErrViewerGone
+	}
+	r.dialogSeq++
+	seq := r.dialogSeq
+	if r.dialogWait == nil {
+		r.dialogWait = map[uint64]chan *remote.DialogResult{}
+	}
+	r.dialogWait[seq] = ch
+	r.dialogM.Unlock()
+	defer func() {
+		r.dialogM.Lock()
+		delete(r.dialogWait, seq)
+		r.dialogM.Unlock()
+	}()
+	var filters []remote.DialogFilter
+	if len(req.Filters) > 0 {
+		filters = make([]remote.DialogFilter, len(req.Filters))
+		for i, f := range req.Filters {
+			filters[i] = remote.DialogFilter{
+				Name:       f.Name,
+				Extensions: slices.Clone(f.Extensions),
+			}
+		}
+	}
+	msg := &remote.ShowDialog{
+		WindowID:    remoteWindowID(win),
+		Seq:         seq,
+		Kind:        req.Kind,
+		Title:       req.Title,
+		Directory:   req.Directory,
+		FileName:    req.FileName,
+		Filters:     filters,
+		MessageKind: req.MessageKind,
+		Detail:      req.Detail,
+		Buttons:     slices.Clone(req.Buttons),
+	}
+	if err := r.send(msg); err != nil {
+		return RemoteDialogResult{}, err
+	}
+	res, ok := <-ch
+	if !ok || res == nil {
+		return RemoteDialogResult{}, remote.ErrViewerGone
+	}
+	return RemoteDialogResult{
+		Status: res.Status,
+		Paths:  res.Paths,
+		Button: int(res.Button),
+		Error:  res.Error,
+	}, nil
+}
+
+func (r *remoteUI) startFileDrag(win AppWindow, paths []string, iconPNG []byte, onEnd func(dropped bool)) (uint8, error) {
+	if !r.supportsRichRemote() {
+		return remote.FileDragUnsupported, errors.ErrUnsupported
+	}
+	ch := make(chan *remote.FileDragStarted, 1)
+	r.dragM.Lock()
+	if r.dragClosed {
+		r.dragM.Unlock()
+		return remote.FileDragError, remote.ErrViewerGone
+	}
+	r.dragSeq++
+	seq := r.dragSeq
+	if r.dragStartWait == nil {
+		r.dragStartWait = map[uint64]chan *remote.FileDragStarted{}
+	}
+	if r.dragEnd == nil {
+		r.dragEnd = map[uint64]func(dropped bool){}
+	}
+	r.dragStartWait[seq] = ch
+	if onEnd != nil {
+		r.dragEnd[seq] = onEnd
+	}
+	r.dragM.Unlock()
+	cleanupStart := func(dropEnd bool) {
+		r.dragM.Lock()
+		delete(r.dragStartWait, seq)
+		if dropEnd {
+			delete(r.dragEnd, seq)
+		}
+		r.dragM.Unlock()
+	}
+	msg := &remote.StartFileDrag{
+		WindowID: remoteWindowID(win),
+		Seq:      seq,
+		Paths:    slices.Clone(paths),
+		IconPNG:  slices.Clone(iconPNG),
+	}
+	if err := r.send(msg); err != nil {
+		cleanupStart(true)
+		return remote.FileDragError, err
+	}
+	res, ok := <-ch
+	if !ok || res == nil {
+		cleanupStart(true)
+		return remote.FileDragError, remote.ErrViewerGone
+	}
+	if res.Status != remote.FileDragOK {
+		cleanupStart(true)
+		if res.Error != "" {
+			return res.Status, errors.New(res.Error)
+		}
+		return res.Status, nil
+	}
+	cleanupStart(false)
+	return remote.FileDragOK, nil
+}
+
+func (r *remoteUI) setSemantics(win AppWindow, data []byte) {
+	if !r.supportsRichRemote() {
+		return
+	}
+	id := remoteWindowID(win)
+	if id == 0 {
+		return
+	}
+	_ = r.send(&remote.SetSemantics{WindowID: id, Data: data})
+}
+
+func (r *remoteUI) setSemanticsHandler(win AppWindow, onWanted func(active bool), onAction func(data []byte)) {
+	id := remoteWindowID(win)
+	if id == 0 {
+		return
+	}
+	r.mu.Lock()
+	if onWanted == nil && onAction == nil {
+		delete(r.semHandlers, id)
+		r.mu.Unlock()
+		return
+	}
+	if r.semHandlers == nil {
+		r.semHandlers = map[uint32]remoteSemHandler{}
+	}
+	r.semHandlers[id] = remoteSemHandler{onWanted: onWanted, onAction: onAction}
+	alreadyWanted := r.semWantedState[id]
+	r.mu.Unlock()
+	if alreadyWanted && onWanted != nil {
+		onWanted(true)
+	}
 }
 
 // remoteMonitorSnapshot is an immutable virtualMonitorSource populated from a remote.Monitor.

@@ -93,6 +93,8 @@ func (w *remoteWindow) Close() {
 	r := w.r
 	r.u.pushEvent(ClosedEvent{Window: w})
 	r.mu.Lock()
+	delete(r.semHandlers, w.id)
+	delete(r.semWantedState, w.id)
 	r.pendingCloses = append(r.pendingCloses, w)
 	r.mu.Unlock()
 	r.wakeLoop()

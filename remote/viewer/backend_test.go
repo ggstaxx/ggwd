@@ -60,6 +60,8 @@ func TestMain(m *testing.M) {
 			err = runMultiEdgeApp()
 		case "prerun-monitors":
 			err = runPreRunMonitorsApp()
+		case "rich":
+			err = runRichApp()
 		default:
 			err = runApp()
 		}
@@ -863,4 +865,212 @@ func TestWindowSettingsMenuAndAppEvents(t *testing.T) {
 
 	v.send(&remote.AppEvent{Kind: remote.AppEventReopen})
 	v.awaitTitle("got reopen")
+}
+
+func runRichApp() error {
+	var w *ggwd.Window
+	return ggwd.Run(ggwd.HandlerFunc(func(ev ggwd.Event) error {
+		switch ev := ev.(type) {
+		case ggwd.StartEvent:
+			var err error
+			w, err = ggwd.NewWindow(&ggwd.WindowOptions{Title: "rich", Width: 120, Height: 80, Resizable: true})
+			if err != nil {
+				return err
+			}
+			ggwd.SetRemoteSemanticsHandler(w, func(active bool) {
+				if active {
+					ggwd.SetRemoteSemantics(w, []byte("sem-tree-v1"))
+					w.SetTitle("sem wanted")
+				} else {
+					w.SetTitle("sem idle")
+				}
+			}, func(data []byte) {
+				w.SetTitle("sem act " + string(data))
+			})
+			return nil
+		case ggwd.KeyEvent:
+			if !ev.Pressed {
+				return nil
+			}
+			switch ev.Key {
+			case ggwd.KeyS:
+				w.SetTitle(fmt.Sprintf("sup %t %t %t %t",
+					ggwd.RemoteContextMenuSupported(),
+					ggwd.RemoteDialogsSupported(),
+					ggwd.RemoteFileDragSupported(),
+					ggwd.RemoteSemanticsSupported()))
+			case ggwd.KeyM:
+				id, ok := ggwd.ShowRemoteContextMenu(w, 12.5, 34.5, []ggwd.RemoteMenuItem{
+					{Title: "Copy", ID: 7, Key: "c", Cmd: true, Enabled: true},
+					{Separator: true},
+					{Title: "More", Items: []ggwd.RemoteMenuItem{{Title: "Inspect", ID: 8, Enabled: true}}},
+				})
+				w.SetTitle(fmt.Sprintf("ctx %d %t", id, ok))
+			case ggwd.KeyD:
+				res, err := ggwd.ShowRemoteDialog(w, ggwd.RemoteDialogRequest{
+					Kind:      ggwd.RemoteDialogOpenFile,
+					Title:     "Open Doc",
+					Directory: "/tmp",
+					Filters:   []ggwd.RemoteDialogFilter{{Name: "Text", Extensions: []string{"txt"}}},
+				})
+				w.SetTitle(fmt.Sprintf("dlg %d %s %v", res.Status, strings.Join(res.Paths, ","), err))
+			case ggwd.KeyE:
+				res, err := ggwd.ShowRemoteDialog(nil, ggwd.RemoteDialogRequest{
+					Kind:        ggwd.RemoteDialogMessage,
+					Title:       "Confirm",
+					MessageKind: ggwd.RemoteDialogMessageQuestion,
+					Detail:      "Save changes?",
+					Buttons:     []string{"Save", "Cancel"},
+				})
+				w.SetTitle(fmt.Sprintf("msg %d %d %v", res.Status, res.Button, err))
+			case ggwd.KeyF:
+				status, err := ggwd.StartRemoteFileDrag(w, []string{"/tmp/a.txt"}, []byte("png"), func(dropped bool) {
+					w.SetTitle(fmt.Sprintf("drag end %t", dropped))
+				})
+				w.SetTitle(fmt.Sprintf("drag start %d %v", status, err))
+			case ggwd.KeyG:
+				status, err := ggwd.StartRemoteFileDrag(w, []string{"/tmp/b.txt"}, nil, func(dropped bool) {
+					w.SetTitle("unexpected end")
+				})
+				w.SetTitle(fmt.Sprintf("drag fail %d %v", status, err))
+			}
+		}
+		return nil
+	}), &ggwd.RunOptions{Renderer: new(fakeRenderer)})
+}
+
+// TestRemoteRichV9 verifies protocol v9 context menus, dialogs, outbound file drags, and
+// accessibility tree / action bridging end-to-end.
+func TestRemoteRichV9(t *testing.T) {
+	v := welcomeMode(t, remote.Version, "rich")
+	v.handshake([]remote.Monitor{{ID: "mon-1", Name: "Primary", Width: 1000, Height: 800, WorkWidth: 1000, WorkHeight: 800, Scale: 2, RefreshRate: 60}}, 0)
+	expect[*remote.OpenWindow](v)
+	v.send(&remote.Config{WindowID: 1, Width: 120, Height: 80, PixelWidth: 240, PixelHeight: 160, Scale: 2, Focused: true, Visible: true, MonitorID: "mon-1", MonitorWidth: 1000, MonitorHeight: 800, RefreshRate: 60})
+	b := v.batch()
+	v.send(&remote.Ack{Seq: b.Seq})
+
+	var seq uint64
+	sendKey := func(k ggwd.Key) {
+		seq++
+		in, _ := viewer.Input(ggwd.KeyEvent{Key: k, Pressed: true})
+		in.WindowID = 1
+		in.Seq = seq
+		v.send(&in)
+	}
+
+	// Feature support probes should all report true on v9.
+	sendKey(ggwd.KeyS)
+	v.awaitTitle("sup true true true true")
+
+	// Context menu round-trip.
+	sendKey(ggwd.KeyM)
+	cm := v.await("ShowContextMenu", func(m remote.Message) bool {
+		_, ok := m.(*remote.ShowContextMenu)
+		return ok
+	}).(*remote.ShowContextMenu)
+	if cm.WindowID != 1 || cm.X != 12.5 || cm.Y != 34.5 || len(cm.Items) != 3 || cm.Items[2].Items[0].ID != 8 {
+		t.Fatalf("ShowContextMenu = %+v", cm)
+	}
+	v.send(&remote.ContextMenuResult{Seq: cm.Seq, ActionID: 8, Supported: true})
+	v.awaitTitle("ctx 8 true")
+
+	// Window-owned file dialog round-trip.
+	sendKey(ggwd.KeyD)
+	dlg := v.await("ShowDialog(OpenFile)", func(m remote.Message) bool {
+		_, ok := m.(*remote.ShowDialog)
+		return ok
+	}).(*remote.ShowDialog)
+	if dlg.WindowID != 1 || dlg.Kind != remote.DialogOpenFile || dlg.Title != "Open Doc" || dlg.Directory != "/tmp" || len(dlg.Filters) != 1 || dlg.Filters[0].Extensions[0] != "txt" {
+		t.Fatalf("ShowDialog(OpenFile) = %+v", dlg)
+	}
+	v.send(&remote.DialogResult{Seq: dlg.Seq, Status: remote.DialogOK, Paths: []string{"/tmp/note.txt"}})
+	v.awaitTitle("dlg 0 /tmp/note.txt <nil>")
+
+	// Unowned message dialog round-trip.
+	sendKey(ggwd.KeyE)
+	msg := v.await("ShowDialog(Message)", func(m remote.Message) bool {
+		_, ok := m.(*remote.ShowDialog)
+		return ok
+	}).(*remote.ShowDialog)
+	if msg.WindowID != 0 || msg.Kind != remote.DialogMessage || msg.MessageKind != remote.DialogMessageQuestion || len(msg.Buttons) != 2 {
+		t.Fatalf("ShowDialog(Message) = %+v", msg)
+	}
+	v.send(&remote.DialogResult{Seq: msg.Seq, Status: remote.DialogOK, Button: 1})
+	v.awaitTitle("msg 0 1 <nil>")
+
+	// Outbound file drag start + end.
+	sendKey(ggwd.KeyF)
+	fd := v.await("StartFileDrag", func(m remote.Message) bool {
+		_, ok := m.(*remote.StartFileDrag)
+		return ok
+	}).(*remote.StartFileDrag)
+	if fd.WindowID != 1 || len(fd.Paths) != 1 || fd.Paths[0] != "/tmp/a.txt" || string(fd.IconPNG) != "png" {
+		t.Fatalf("StartFileDrag = %+v", fd)
+	}
+	v.send(&remote.FileDragStarted{Seq: fd.Seq, Status: remote.FileDragOK})
+	v.awaitTitle("drag start 0 <nil>")
+	v.send(&remote.FileDragEnded{Seq: fd.Seq, Dropped: true})
+	v.awaitTitle("drag end true")
+
+	// Non-OK file drag start must return status and never fire onEnd.
+	sendKey(ggwd.KeyG)
+	fd2 := v.await("StartFileDrag(fail)", func(m remote.Message) bool {
+		_, ok := m.(*remote.StartFileDrag)
+		return ok
+	}).(*remote.StartFileDrag)
+	v.send(&remote.FileDragStarted{Seq: fd2.Seq, Status: remote.FileDragNoGesture})
+	v.awaitTitle(fmt.Sprintf("drag fail %d <nil>", remote.FileDragNoGesture))
+
+	// Accessibility: SemanticsWanted(true) -> SetSemantics -> PerformAction -> SemanticsWanted(false).
+	v.send(&remote.SemanticsWanted{WindowID: 1, Active: true})
+	sem := v.await("SetSemantics", func(m remote.Message) bool {
+		_, ok := m.(*remote.SetSemantics)
+		return ok
+	}).(*remote.SetSemantics)
+	if sem.WindowID != 1 || string(sem.Data) != "sem-tree-v1" {
+		t.Fatalf("SetSemantics = %+v", sem)
+	}
+	v.awaitTitle("sem wanted")
+
+	v.send(&remote.PerformAction{WindowID: 1, Data: []byte("press:42")})
+	v.awaitTitle("sem act press:42")
+
+	v.send(&remote.SemanticsWanted{WindowID: 1, Active: false})
+	v.awaitTitle("sem idle")
+}
+
+// TestRemoteRichV8Fallback verifies that negotiating with a v8 viewer reports v9 features as
+// unsupported without sending v9 messages on the wire.
+func TestRemoteRichV8Fallback(t *testing.T) {
+	v := welcomeMode(t, remote.VersionOrderedIME, "rich")
+	if h := expect[*remote.Hello](v); h.Version != remote.VersionOrderedIME {
+		t.Fatalf("Hello.Version = %d, want %d", h.Version, remote.VersionOrderedIME)
+	}
+	v.send(&remote.Monitors{Monitors: []remote.Monitor{{ID: "mon-1", Name: "Primary", Width: 1000, Height: 800, WorkWidth: 1000, WorkHeight: 800, Scale: 2, RefreshRate: 60}}})
+	v.send(&remote.SystemColorMode{})
+	expect[*remote.OpenWindow](v)
+	v.send(&remote.Config{WindowID: 1, Width: 120, Height: 80, PixelWidth: 240, PixelHeight: 160, Scale: 2, Focused: true, Visible: true, MonitorID: "mon-1", MonitorWidth: 1000, MonitorHeight: 800, RefreshRate: 60})
+	b := v.batch()
+	v.send(&remote.Ack{Seq: b.Seq})
+
+	var seq uint64
+	sendKey := func(k ggwd.Key) {
+		seq++
+		in, _ := viewer.Input(ggwd.KeyEvent{Key: k, Pressed: true})
+		in.WindowID = 1
+		in.Seq = seq
+		v.send(&in)
+	}
+
+	sendKey(ggwd.KeyS)
+	v.awaitTitle("sup false false false false")
+
+	sendKey(ggwd.KeyM)
+	v.awaitTitle("ctx 0 false")
+
+	sendKey(ggwd.KeyD)
+	v.awaitTitle("dlg 0  unsupported operation")
+
+	sendKey(ggwd.KeyF)
+	v.awaitTitle(fmt.Sprintf("drag start %d unsupported operation", remote.FileDragUnsupported))
 }

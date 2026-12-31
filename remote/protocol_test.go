@@ -113,6 +113,36 @@ var messages = []Message{
 	},
 	&SetTray{Key: 2, Title: "Click", ClickID: 12},
 	&RemoveTray{Key: 1},
+	&ShowContextMenu{
+		WindowID: 1, Seq: 13, X: 120.5, Y: 88,
+		Items: []MenuItem{
+			{Title: "Cut", ID: 1, Enabled: true},
+			{Separator: true},
+			{Title: "More", Items: []MenuItem{{Title: "Inspect", ID: 2, Enabled: true, Checked: true}}},
+		},
+	},
+	&ContextMenuResult{Seq: 13, ActionID: 2, Supported: true},
+	&ContextMenuResult{Seq: 14},
+	&ShowDialog{
+		WindowID: 2, Seq: 15, Kind: DialogSaveFile,
+		Title: "Save As", Directory: "/tmp", FileName: "out.png",
+		Filters:     []DialogFilter{{Name: "Images", Extensions: []string{"png", "jpg"}}, {Name: "All"}},
+		MessageKind: DialogMessageWarning, Detail: "Overwrite?", Buttons: []string{"Save", "Cancel"},
+	},
+	&ShowDialog{WindowID: 1, Seq: 16, Kind: DialogOpenFile},
+	&DialogResult{Seq: 15, Status: DialogOK, Paths: []string{"/tmp/out.png", "/tmp/b.png"}, Button: 1},
+	&DialogResult{Seq: 16, Status: DialogError, Error: "boom"},
+	&StartFileDrag{WindowID: 1, Seq: 17, Paths: []string{"/tmp/a.txt", "/tmp/b.txt"}, IconPNG: []byte{0x89, 'P', 'N', 'G'}},
+	&StartFileDrag{WindowID: 1, Seq: 18, Paths: []string{"/tmp/c.txt"}},
+	&FileDragStarted{Seq: 17, Status: FileDragOK},
+	&FileDragStarted{Seq: 18, Status: FileDragError, Error: "denied"},
+	&FileDragEnded{Seq: 17, Dropped: true},
+	&FileDragEnded{Seq: 18, Dropped: false},
+	&SemanticsWanted{WindowID: 1, Active: true},
+	&SemanticsWanted{WindowID: 2, Active: false},
+	&SetSemantics{WindowID: 1, Data: []byte{1, 2, 3, 4}},
+	&SetSemantics{WindowID: 1},
+	&PerformAction{WindowID: 1, Data: []byte{9, 8, 7}},
 }
 
 func TestRoundTrip(t *testing.T) {

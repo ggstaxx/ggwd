@@ -105,3 +105,20 @@ func SetRemoteTray(key int, tray RemoteTray) {
 func RemoveRemoteTray(key int) {
 	ui.Get().RemoveRemoteTray(key)
 }
+
+// RemoteContextMenuSupported reports whether the connected remote viewer supports forwarded
+// native context menus (protocol v9 or later).
+func RemoteContextMenuSupported() bool {
+	return ui.Get().RemoteRichSupported()
+}
+
+// ShowRemoteContextMenu presents a native popup context menu anchored to w at (x, y) in logical
+// content coordinates on the remote viewer, blocking until dismissal. It returns the chosen
+// action ID (or 0 on dismissal) and true when the viewer presented the menu.
+func ShowRemoteContextMenu(w *Window, x, y float64, items []RemoteMenuItem) (actionID int, ok bool) {
+	var aw ui.AppWindow
+	if w != nil {
+		aw = w.ui
+	}
+	return ui.Get().ShowRemoteContextMenu(aw, x, y, toUIRemoteMenuItems(items))
+}

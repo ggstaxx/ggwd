@@ -14,7 +14,11 @@
 
 package ui
 
-import "github.com/ggstaxx/ggwd/internal/colormode"
+import (
+	"errors"
+
+	"github.com/ggstaxx/ggwd/internal/colormode"
+)
 
 // RemoteMenuItem describes one entry of an app's native menu bar forwarded to a remote viewer.
 type RemoteMenuItem struct {
@@ -36,6 +40,32 @@ type RemoteTray struct {
 	Tooltip  string
 	Menu     []RemoteMenuItem
 	ClickID  int
+}
+
+// RemoteDialogFilter restricts selectable file extensions in a forwarded file dialog.
+type RemoteDialogFilter struct {
+	Name       string
+	Extensions []string
+}
+
+// RemoteDialogRequest describes a native modal file or message dialog forwarded to a viewer.
+type RemoteDialogRequest struct {
+	Kind        uint8
+	Title       string
+	Directory   string
+	FileName    string
+	Filters     []RemoteDialogFilter
+	MessageKind uint8
+	Detail      string
+	Buttons     []string
+}
+
+// RemoteDialogResult is the viewer's answer to a forwarded dialog request.
+type RemoteDialogResult struct {
+	Status uint8
+	Paths  []string
+	Button int
+	Error  string
 }
 
 type remoteTrayOp struct {
@@ -65,6 +95,12 @@ type remoteBackend interface {
 	setMenuItemChecked(id int, checked bool)
 	setTray(key int, tray RemoteTray)
 	removeTray(key int)
+	supportsRichRemote() bool
+	showContextMenu(win AppWindow, x, y float64, items []RemoteMenuItem) (int, bool)
+	showDialog(win AppWindow, req RemoteDialogRequest) (RemoteDialogResult, error)
+	startFileDrag(win AppWindow, paths []string, iconPNG []byte, onEnd func(dropped bool)) (uint8, error)
+	setSemantics(win AppWindow, data []byte)
+	setSemanticsHandler(win AppWindow, onWanted func(active bool), onAction func(data []byte))
 }
 
 // newRemoteBackend is set by the remote backend, when it is linked in. It returns nil unless the
@@ -201,4 +237,52 @@ func (u *UserInterface) RemoveRemoteTray(key int) {
 	u.remoteMenuMu.Lock()
 	u.pendingRemoteTrays = append(u.pendingRemoteTrays, remoteTrayOp{key: key, remove: true})
 	u.remoteMenuMu.Unlock()
+}
+
+// RemoteRichSupported reports whether the connected remote viewer supports v9 rich remote
+// features (context menus, native dialogs, outbound file drags, and accessibility bridging).
+func (u *UserInterface) RemoteRichSupported() bool {
+	rb := u.remoteBackend()
+	return rb != nil && rb.supportsRichRemote()
+}
+
+// ShowRemoteContextMenu shows a native popup menu on the remote viewer window owning win.
+func (u *UserInterface) ShowRemoteContextMenu(win AppWindow, x, y float64, items []RemoteMenuItem) (int, bool) {
+	rb := u.remoteBackend()
+	if rb == nil {
+		return 0, false
+	}
+	return rb.showContextMenu(win, x, y, items)
+}
+
+// ShowRemoteDialog presents a native modal dialog owned by win on the remote viewer.
+func (u *UserInterface) ShowRemoteDialog(win AppWindow, req RemoteDialogRequest) (RemoteDialogResult, error) {
+	rb := u.remoteBackend()
+	if rb == nil {
+		return RemoteDialogResult{}, errors.ErrUnsupported
+	}
+	return rb.showDialog(win, req)
+}
+
+// StartRemoteFileDrag starts an outbound OS file drag on the remote viewer window owning win.
+func (u *UserInterface) StartRemoteFileDrag(win AppWindow, paths []string, iconPNG []byte, onEnd func(dropped bool)) (uint8, error) {
+	rb := u.remoteBackend()
+	if rb == nil {
+		return 0, errors.ErrUnsupported
+	}
+	return rb.startFileDrag(win, paths, iconPNG, onEnd)
+}
+
+// SetRemoteSemantics sends an opaque accessibility tree snapshot for win to the remote viewer.
+func (u *UserInterface) SetRemoteSemantics(win AppWindow, data []byte) {
+	if rb := u.remoteBackend(); rb != nil {
+		rb.setSemantics(win, data)
+	}
+}
+
+// SetRemoteSemanticsHandler registers per-window callbacks for SemanticsWanted and PerformAction.
+func (u *UserInterface) SetRemoteSemanticsHandler(win AppWindow, onWanted func(active bool), onAction func(data []byte)) {
+	if rb := u.remoteBackend(); rb != nil {
+		rb.setSemanticsHandler(win, onWanted, onAction)
+	}
 }

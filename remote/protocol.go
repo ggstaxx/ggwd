@@ -25,7 +25,7 @@ import (
 )
 
 // Version is the version of the protocol the package doc describes.
-const Version = 8
+const Version = 9
 
 // MinVersion is the oldest protocol version this package can negotiate with a peer.
 const MinVersion = 7
@@ -33,6 +33,10 @@ const MinVersion = 7
 // VersionOrderedIME is the oldest protocol version that carries ordered IME fields,
 // generation-safe reset counters, and sequenced surrounding-text context.
 const VersionOrderedIME = 8
+
+// VersionRichRemote is the oldest protocol version that forwards native context menus,
+// window-owned native dialogs, outbound file drags, and accessibility trees/actions.
+const VersionRichRemote = 9
 
 const versionOrderedIME = VersionOrderedIME
 
@@ -92,6 +96,16 @@ const (
 	typeCloseWindow
 	typeMonitors
 	typeSystemColorMode
+	typeShowContextMenu
+	typeContextMenuResult
+	typeShowDialog
+	typeDialogResult
+	typeStartFileDrag
+	typeFileDragStarted
+	typeFileDragEnded
+	typeSemanticsWanted
+	typeSetSemantics
+	typePerformAction
 )
 
 func newMessage(t uint8) Message {
@@ -164,6 +178,26 @@ func newMessage(t uint8) Message {
 		return &Monitors{}
 	case typeSystemColorMode:
 		return &SystemColorMode{}
+	case typeShowContextMenu:
+		return &ShowContextMenu{}
+	case typeContextMenuResult:
+		return &ContextMenuResult{}
+	case typeShowDialog:
+		return &ShowDialog{}
+	case typeDialogResult:
+		return &DialogResult{}
+	case typeStartFileDrag:
+		return &StartFileDrag{}
+	case typeFileDragStarted:
+		return &FileDragStarted{}
+	case typeFileDragEnded:
+		return &FileDragEnded{}
+	case typeSemanticsWanted:
+		return &SemanticsWanted{}
+	case typeSetSemantics:
+		return &SetSemantics{}
+	case typePerformAction:
+		return &PerformAction{}
 	}
 	return nil
 }
@@ -570,40 +604,173 @@ type RemoveTray struct {
 	Key int
 }
 
-func (*Welcome) typ() uint8          { return typeWelcome }
-func (*Hello) typ() uint8            { return typeHello }
-func (*OpenWindow) typ() uint8       { return typeOpenWindow }
-func (*Config) typ() uint8           { return typeConfig }
-func (*Input) typ() uint8            { return typeInput }
-func (*Close) typ() uint8            { return typeClose }
-func (*Ack) typ() uint8              { return typeAck }
-func (*Pixels) typ() uint8           { return typePixels }
-func (*SetTitle) typ() uint8         { return typeSetTitle }
-func (*SetCursor) typ() uint8        { return typeSetCursor }
-func (*SharedMemory) typ() uint8     { return typeSharedMemory }
-func (*Batch) typ() uint8            { return typeBatch }
-func (*Idle) typ() uint8             { return typeIdle }
-func (*Closed) typ() uint8           { return typeClosed }
-func (*TextInput) typ() uint8        { return typeTextInput }
-func (*WindowRequest) typ() uint8    { return typeWindowRequest }
-func (*ClipboardRequest) typ() uint8 { return typeClipboardRequest }
-func (*ClipboardText) typ() uint8    { return typeClipboardText }
-func (*SetClipboard) typ() uint8     { return typeSetClipboard }
-func (*SetSize) typ() uint8          { return typeSetSize }
-func (*SetPosition) typ() uint8      { return typeSetPosition }
-func (*SetIcon) typ() uint8          { return typeSetIcon }
-func (*SetColorMode) typ() uint8     { return typeSetColorMode }
-func (*SetDockIcon) typ() uint8      { return typeSetDockIcon }
-func (*SetMenu) typ() uint8          { return typeSetMenu }
-func (*UpdateMenuItem) typ() uint8   { return typeUpdateMenuItem }
-func (*MenuSelected) typ() uint8     { return typeMenuSelected }
-func (*AppEvent) typ() uint8         { return typeAppEvent }
-func (*SetTray) typ() uint8          { return typeSetTray }
-func (*RemoveTray) typ() uint8       { return typeRemoveTray }
-func (*UpdateWindow) typ() uint8     { return typeUpdateWindow }
-func (*CloseWindow) typ() uint8      { return typeCloseWindow }
-func (*Monitors) typ() uint8         { return typeMonitors }
-func (*SystemColorMode) typ() uint8  { return typeSystemColorMode }
+// ShowContextMenu asks the viewer to show a native popup menu anchored to WindowID at (X, Y)
+// in logical content coordinates (top-left origin). The viewer answers with ContextMenuResult.
+type ShowContextMenu struct {
+	WindowID uint32
+	Seq      uint64
+	X, Y     float64
+	Items    []MenuItem
+}
+
+// ContextMenuResult answers ShowContextMenu of Seq. ActionID is the chosen item ID, or 0 on
+// dismissal. Supported is false when the viewer's host platform has no native popup menu.
+type ContextMenuResult struct {
+	Seq       uint64
+	ActionID  int32
+	Supported bool
+}
+
+// Dialog kinds carried by ShowDialog.
+const (
+	DialogOpenFile uint8 = iota
+	DialogOpenFiles
+	DialogPickFolder
+	DialogSaveFile
+	DialogMessage
+)
+
+// Message dialog tones carried by ShowDialog.MessageKind.
+const (
+	DialogMessageInfo uint8 = iota
+	DialogMessageWarning
+	DialogMessageError
+	DialogMessageQuestion
+)
+
+// Outcome statuses carried by DialogResult.Status.
+const (
+	DialogOK uint8 = iota
+	DialogCanceled
+	DialogUnsupported
+	DialogError
+)
+
+// DialogFilter restricts selectable file extensions in a file dialog.
+type DialogFilter struct {
+	Name       string
+	Extensions []string
+}
+
+// ShowDialog asks the viewer to present a native modal file or message dialog owned by WindowID
+// (0 for unowned / main window fallback). The viewer answers with DialogResult.
+type ShowDialog struct {
+	WindowID    uint32
+	Seq         uint64
+	Kind        uint8
+	Title       string
+	Directory   string
+	FileName    string
+	Filters     []DialogFilter
+	MessageKind uint8
+	Detail      string
+	Buttons     []string
+}
+
+// DialogResult answers ShowDialog of Seq.
+type DialogResult struct {
+	Seq    uint64
+	Status uint8
+	Paths  []string
+	Button int32
+	Error  string
+}
+
+// Start outcomes carried by FileDragStarted.Status.
+const (
+	FileDragOK uint8 = iota
+	FileDragNoGesture
+	FileDragInProgress
+	FileDragUnsupported
+	FileDragError
+)
+
+// StartFileDrag asks the viewer to begin an OS-native outbound copy-only file drag from
+// WindowID. The viewer answers synchronously with FileDragStarted and, if started, later with
+// FileDragEnded carrying the same Seq.
+type StartFileDrag struct {
+	WindowID uint32
+	Seq      uint64
+	Paths    []string
+	IconPNG  []byte
+}
+
+// FileDragStarted reports whether the viewer started the OS file drag for Seq.
+type FileDragStarted struct {
+	Seq    uint64
+	Status uint8
+	Error  string
+}
+
+// FileDragEnded reports completion of a started file drag for Seq.
+type FileDragEnded struct {
+	Seq     uint64
+	Dropped bool
+}
+
+// SemanticsWanted notifies the app whether an assistive technology is observing WindowID in the
+// viewer, so the app builds and ships accessibility trees only on demand.
+type SemanticsWanted struct {
+	WindowID uint32
+	Active   bool
+}
+
+// SetSemantics delivers an opaque encoded accessibility snapshot for WindowID from app to viewer.
+type SetSemantics struct {
+	WindowID uint32
+	Data     []byte
+}
+
+// PerformAction asks the app to execute an opaque encoded accessibility action on WindowID.
+type PerformAction struct {
+	WindowID uint32
+	Data     []byte
+}
+
+func (*Welcome) typ() uint8           { return typeWelcome }
+func (*Hello) typ() uint8             { return typeHello }
+func (*OpenWindow) typ() uint8        { return typeOpenWindow }
+func (*Config) typ() uint8            { return typeConfig }
+func (*Input) typ() uint8             { return typeInput }
+func (*Close) typ() uint8             { return typeClose }
+func (*Ack) typ() uint8               { return typeAck }
+func (*Pixels) typ() uint8            { return typePixels }
+func (*SetTitle) typ() uint8          { return typeSetTitle }
+func (*SetCursor) typ() uint8         { return typeSetCursor }
+func (*SharedMemory) typ() uint8      { return typeSharedMemory }
+func (*Batch) typ() uint8             { return typeBatch }
+func (*Idle) typ() uint8              { return typeIdle }
+func (*Closed) typ() uint8            { return typeClosed }
+func (*TextInput) typ() uint8         { return typeTextInput }
+func (*WindowRequest) typ() uint8     { return typeWindowRequest }
+func (*ClipboardRequest) typ() uint8  { return typeClipboardRequest }
+func (*ClipboardText) typ() uint8     { return typeClipboardText }
+func (*SetClipboard) typ() uint8      { return typeSetClipboard }
+func (*SetSize) typ() uint8           { return typeSetSize }
+func (*SetPosition) typ() uint8       { return typeSetPosition }
+func (*SetIcon) typ() uint8           { return typeSetIcon }
+func (*SetColorMode) typ() uint8      { return typeSetColorMode }
+func (*SetDockIcon) typ() uint8       { return typeSetDockIcon }
+func (*SetMenu) typ() uint8           { return typeSetMenu }
+func (*UpdateMenuItem) typ() uint8    { return typeUpdateMenuItem }
+func (*MenuSelected) typ() uint8      { return typeMenuSelected }
+func (*AppEvent) typ() uint8          { return typeAppEvent }
+func (*SetTray) typ() uint8           { return typeSetTray }
+func (*RemoveTray) typ() uint8        { return typeRemoveTray }
+func (*UpdateWindow) typ() uint8      { return typeUpdateWindow }
+func (*CloseWindow) typ() uint8       { return typeCloseWindow }
+func (*Monitors) typ() uint8          { return typeMonitors }
+func (*SystemColorMode) typ() uint8   { return typeSystemColorMode }
+func (*ShowContextMenu) typ() uint8   { return typeShowContextMenu }
+func (*ContextMenuResult) typ() uint8 { return typeContextMenuResult }
+func (*ShowDialog) typ() uint8        { return typeShowDialog }
+func (*DialogResult) typ() uint8      { return typeDialogResult }
+func (*StartFileDrag) typ() uint8     { return typeStartFileDrag }
+func (*FileDragStarted) typ() uint8   { return typeFileDragStarted }
+func (*FileDragEnded) typ() uint8     { return typeFileDragEnded }
+func (*SemanticsWanted) typ() uint8   { return typeSemanticsWanted }
+func (*SetSemantics) typ() uint8      { return typeSetSemantics }
+func (*PerformAction) typ() uint8     { return typePerformAction }
 
 // maxMenuDepth bounds nested submenu recursion when decoding SetMenu.
 const maxMenuDepth = 32
@@ -747,6 +914,198 @@ func (m *SetTray) decode(r *reader) {
 
 func (m *RemoveTray) encode(w *writer) { w.i32(m.Key) }
 func (m *RemoveTray) decode(r *reader) { m.Key = r.i32() }
+
+const (
+	maxDialogFilters    = 256
+	maxDialogExtensions = 256
+	maxDialogButtons    = 64
+	maxDialogPaths      = 65536
+	maxFileDragPaths    = 65536
+)
+
+func (m *ShowContextMenu) encode(w *writer) {
+	w.u32(m.WindowID)
+	w.u64(m.Seq)
+	w.f64(m.X)
+	w.f64(m.Y)
+	encodeMenuItems(w, m.Items)
+}
+
+func (m *ShowContextMenu) decode(r *reader) {
+	m.WindowID = r.u32()
+	m.Seq = r.u64()
+	m.X = r.f64()
+	m.Y = r.f64()
+	m.Items = decodeMenuItems(r, 0)
+}
+
+func (m *ContextMenuResult) encode(w *writer) {
+	w.u64(m.Seq)
+	w.i32(int(m.ActionID))
+	w.bool(m.Supported)
+}
+
+func (m *ContextMenuResult) decode(r *reader) {
+	m.Seq = r.u64()
+	m.ActionID = int32(r.i32())
+	m.Supported = r.bool()
+}
+
+func encodeStrings(w *writer, list []string) {
+	w.u32(uint32(len(list)))
+	for _, s := range list {
+		w.str(s)
+	}
+}
+
+func decodeStrings(r *reader, limit int, what string) []string {
+	n := r.count(4)
+	if n > limit {
+		if r.err == nil {
+			r.err = fmt.Errorf("too many %s (%d > %d)", what, n, limit)
+		}
+		return nil
+	}
+	if n == 0 {
+		return nil
+	}
+	out := make([]string, n)
+	for i := range out {
+		out[i] = r.str()
+		if r.err != nil {
+			return nil
+		}
+	}
+	return out
+}
+
+func (m *ShowDialog) encode(w *writer) {
+	w.u32(m.WindowID)
+	w.u64(m.Seq)
+	w.u8(m.Kind)
+	w.str(m.Title)
+	w.str(m.Directory)
+	w.str(m.FileName)
+	w.u32(uint32(len(m.Filters)))
+	for _, f := range m.Filters {
+		w.str(f.Name)
+		encodeStrings(w, f.Extensions)
+	}
+	w.u8(m.MessageKind)
+	w.str(m.Detail)
+	encodeStrings(w, m.Buttons)
+}
+
+func (m *ShowDialog) decode(r *reader) {
+	m.WindowID = r.u32()
+	m.Seq = r.u64()
+	m.Kind = r.u8()
+	m.Title = r.str()
+	m.Directory = r.str()
+	m.FileName = r.str()
+	nf := r.count(8)
+	if nf > maxDialogFilters {
+		if r.err == nil {
+			r.err = fmt.Errorf("too many dialog filters (%d > %d)", nf, maxDialogFilters)
+		}
+		return
+	}
+	if nf > 0 {
+		m.Filters = make([]DialogFilter, nf)
+		for i := range m.Filters {
+			m.Filters[i].Name = r.str()
+			m.Filters[i].Extensions = decodeStrings(r, maxDialogExtensions, "dialog filter extensions")
+			if r.err != nil {
+				return
+			}
+		}
+	}
+	m.MessageKind = r.u8()
+	m.Detail = r.str()
+	m.Buttons = decodeStrings(r, maxDialogButtons, "dialog buttons")
+}
+
+func (m *DialogResult) encode(w *writer) {
+	w.u64(m.Seq)
+	w.u8(m.Status)
+	encodeStrings(w, m.Paths)
+	w.i32(int(m.Button))
+	w.str(m.Error)
+}
+
+func (m *DialogResult) decode(r *reader) {
+	m.Seq = r.u64()
+	m.Status = r.u8()
+	m.Paths = decodeStrings(r, maxDialogPaths, "dialog paths")
+	m.Button = int32(r.i32())
+	m.Error = r.str()
+}
+
+func (m *StartFileDrag) encode(w *writer) {
+	w.u32(m.WindowID)
+	w.u64(m.Seq)
+	encodeStrings(w, m.Paths)
+	w.bytes(m.IconPNG)
+}
+
+func (m *StartFileDrag) decode(r *reader) {
+	m.WindowID = r.u32()
+	m.Seq = r.u64()
+	m.Paths = decodeStrings(r, maxFileDragPaths, "file drag paths")
+	m.IconPNG = r.bytes()
+}
+
+func (m *FileDragStarted) encode(w *writer) {
+	w.u64(m.Seq)
+	w.u8(m.Status)
+	w.str(m.Error)
+}
+
+func (m *FileDragStarted) decode(r *reader) {
+	m.Seq = r.u64()
+	m.Status = r.u8()
+	m.Error = r.str()
+}
+
+func (m *FileDragEnded) encode(w *writer) {
+	w.u64(m.Seq)
+	w.bool(m.Dropped)
+}
+
+func (m *FileDragEnded) decode(r *reader) {
+	m.Seq = r.u64()
+	m.Dropped = r.bool()
+}
+
+func (m *SemanticsWanted) encode(w *writer) {
+	w.u32(m.WindowID)
+	w.bool(m.Active)
+}
+
+func (m *SemanticsWanted) decode(r *reader) {
+	m.WindowID = r.u32()
+	m.Active = r.bool()
+}
+
+func (m *SetSemantics) encode(w *writer) {
+	w.u32(m.WindowID)
+	w.bytes(m.Data)
+}
+
+func (m *SetSemantics) decode(r *reader) {
+	m.WindowID = r.u32()
+	m.Data = r.bytes()
+}
+
+func (m *PerformAction) encode(w *writer) {
+	w.u32(m.WindowID)
+	w.bytes(m.Data)
+}
+
+func (m *PerformAction) decode(r *reader) {
+	m.WindowID = r.u32()
+	m.Data = r.bytes()
+}
 
 func (m *ClipboardRequest) encode(w *writer) { w.u64(m.Seq) }
 func (m *ClipboardRequest) decode(r *reader) { m.Seq = r.u64() }

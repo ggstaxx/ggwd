@@ -42,13 +42,19 @@
 //	Ack (seq)                      →
 //	Input, Config, Close,          →
 //	  Monitors, SystemColorMode,
-//	  MenuSelected, AppEvent
+//	  MenuSelected, AppEvent,
+//	  SemanticsWanted, PerformAction
 //	                               ← Batch, Idle, OpenWindow, UpdateWindow, CloseWindow,
 //	                                 SetTitle, SetSize, SetPosition, SetIcon, SetColorMode,
 //	                                 SetDockIcon, SetCursor, TextInput, WindowRequest,
 //	                                 SetMenu, UpdateMenuItem, SetTray, RemoveTray,
+//	                                 ShowContextMenu, ShowDialog, StartFileDrag, SetSemantics,
 //	                                 SetClipboard, ClipboardRequest, Closed
-//	ClipboardText (seq)            →
+//	ClipboardText (seq),           →
+//	  ContextMenuResult (seq),
+//	  DialogResult (seq),
+//	  FileDragStarted (seq),
+//	  FileDragEnded (seq)
 //
 // The viewer acks a Batch once it has replayed it into the image it shows. The app draws a frame
 // when the viewer has acked every batch, so that an animation runs no faster than the viewer
