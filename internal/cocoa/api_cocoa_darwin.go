@@ -161,11 +161,11 @@ func (w NSWindow) SetStyleMask(styleMask NSUInteger) {
 }
 
 func (w NSWindow) IsVisible() bool {
-	return MsgSend0(w.ID, sel_isVisible) != 0
+	return byte(MsgSend0(w.ID, sel_isVisible)) != 0
 }
 
 func (w NSWindow) IsMiniaturized() bool {
-	return MsgSend0(w.ID, sel_isMiniaturized) != 0
+	return byte(MsgSend0(w.ID, sel_isMiniaturized)) != 0
 }
 
 func (w NSWindow) OcclusionState() NSUInteger {

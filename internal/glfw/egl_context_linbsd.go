@@ -194,12 +194,12 @@ func makeContextCurrentEGL(window *Window) error {
 			window.context.platform.egl.surface,
 			window.context.platform.egl.surface,
 			window.context.platform.egl.handle) {
-			_glfw.currentContext = nil
+			setCurrentContext(nil)
 			return fmt.Errorf("glfw: egl: failed to make context current: %s: %w", getEGLErrorString(egl.GetError()), PlatformError)
 		}
-		_glfw.currentContext = window
+		setCurrentContext(window)
 	} else {
-		_glfw.currentContext = nil
+		setCurrentContext(nil)
 		if !egl.MakeCurrent(egl.display, _EGL_NO_SURFACE, _EGL_NO_SURFACE, _EGL_NO_CONTEXT) {
 			return fmt.Errorf("glfw: egl: failed to clear current context: %s: %w", getEGLErrorString(egl.GetError()), PlatformError)
 		}
@@ -209,7 +209,7 @@ func makeContextCurrentEGL(window *Window) error {
 
 func swapBuffersEGL(window *Window) error {
 	egl := &_glfw.platformContext.egl
-	if window != _glfw.currentContext {
+	if window != getCurrentContext() {
 		return fmt.Errorf("glfw: egl: the context must be current on the calling thread when swapping buffers: %w", PlatformError)
 	}
 	if activePlatform == PlatformWayland {
@@ -287,7 +287,7 @@ func clientExtensionSupportedEGL(extension string) bool {
 }
 
 func getProcAddressEGL(procname string) uintptr {
-	window := _glfw.currentContext
+	window := getCurrentContext()
 
 	if window != nil && window.context.platform.egl.client != 0 {
 		if proc, err := purego.Dlsym(window.context.platform.egl.client, procname); err == nil && proc != 0 {

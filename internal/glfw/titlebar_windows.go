@@ -100,7 +100,7 @@ func (w *Window) customFrameMessage(msg uint32, wp _WPARAM, lp _LPARAM) (uintptr
 	if w.decorated && procDwmDefWindowProc.Find() == nil {
 		var result uintptr
 		ok, _, _ := procDwmDefWindowProc.Call(uintptr(w.platform.handle), uintptr(msg), uintptr(wp), uintptr(lp), uintptr(unsafe.Pointer(&result)))
-		if ok != 0 {
+		if int32(ok) != 0 {
 			return result, true
 		}
 	}

@@ -32,6 +32,9 @@ const touchPointerType = 2
 // surface (POINTER_MESSAGE_FLAG_INCONTACT). The flags are the high word of wParam.
 const pointerInContact = 0x0004
 
+// pointerCanceled is POINTER_MESSAGE_FLAG_CANCELED in the high word of wParam.
+const pointerCanceled = 0x8000
+
 // maxTouches is the number of touches that are down at once. A further touch is ignored.
 const maxTouches = 64
 
@@ -166,6 +169,11 @@ func pointerTouch(s *touchState, msg pointerMessage, id int, flags uint16, x, y 
 	}
 	switch msg {
 	case pointerUpdate:
+		// If Windows cancels the contact mid-gesture, end the touch so it cannot stay stuck.
+		if flags&pointerCanceled != 0 {
+			ex, ey, _ := s.up(id)
+			return touchEvent{id: id, phase: TouchEnded, x: ex, y: ey}, true, true
+		}
 		// A pointer that hovers, without contact, does not move the touch.
 		if flags&pointerInContact != 0 && s.move(id, x, y) {
 			return touchEvent{id: id, phase: TouchMoved, x: x, y: y}, true, true

@@ -28,7 +28,7 @@ type platformWindowState struct {
 	cursorInPassThrough bool
 
 	maximized bool
-	occluded  bool
+	occluded  atomic.Bool
 	retina    bool
 
 	width, height     int

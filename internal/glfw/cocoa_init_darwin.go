@@ -6,6 +6,7 @@ package glfw
 
 import (
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"unsafe"
 
@@ -210,6 +211,7 @@ func createMenuBar() {
 	// Create the application menu.
 	appMenuItem := menubar.Send(sel_addItemWithTitle_action_keyEquivalent, nsStr(""), objc.SEL(0), nsStr(""))
 	appMenu := objc.ID(class_NSMenu).Send(objc.RegisterName("alloc")).Send(objc.RegisterName("init"))
+	defer appMenu.Send(sel_release)
 	appMenuItem.Send(sel_setSubmenu, appMenu)
 
 	// About <AppName>
@@ -266,6 +268,7 @@ func createMenuBar() {
 
 	windowMenu := objc.ID(class_NSMenu).Send(objc.RegisterName("alloc")).Send(
 		sel_initWithTitle, nsStr("Window"))
+	defer windowMenu.Send(sel_release)
 	nsApp.Send(sel_setWindowsMenu, windowMenu)
 	windowMenuItem.Send(sel_setSubmenu, windowMenu)
 
@@ -479,135 +482,152 @@ var (
 	class_GLFWApplicationDelegate objc.Class
 )
 
+var (
+	cocoaAppClassesOnce sync.Once
+	cocoaAppClassesErr  error
+)
+
+func registerCocoaAppClasses() error {
+	cocoaAppClassesOnce.Do(func() {
+		// Register GLFWHelper class — an NSObject subclass with a method to handle
+		// keyboard input source change notifications.
+		helper, err := objc.RegisterClass(
+			"GLFWHelper",
+			objc.GetClass("NSObject"),
+			nil,
+			nil,
+			[]objc.MethodDef{
+				{
+					Cmd: sel_selectedKeyboardInputSourceChanged,
+					Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
+						_ = updateUnicodeDataNS()
+						refreshIMEInputSource()
+					},
+				},
+			},
+		)
+		if err != nil {
+			cocoaAppClassesErr = fmt.Errorf("glfw: failed to register GLFWHelper class: %w", err)
+			return
+		}
+		class_GLFWHelper = helper
+
+		// Register GLFWWindow, GLFWWindowDelegate, and GLFWContentView classes.
+		if err := registerGLFWClasses(); err != nil {
+			cocoaAppClassesErr = err
+			return
+		}
+
+		// Register GLFWApplicationDelegate class — implements NSApplicationDelegate.
+		// The NSApplicationDelegate protocol is intentionally NOT declared: on
+		// macOS 14 doing so makes AppKit crash inside nextEventMatchingMask:
+		// shortly after the app activates (issue #3451). AppKit still calls our
+		// delegate methods because it falls back to respondsToSelector:.
+		delegate, err := objc.RegisterClass(
+			"GLFWApplicationDelegate",
+			objc.GetClass("NSObject"),
+			nil,
+			nil,
+			[]objc.MethodDef{
+				{
+					Cmd: sel_applicationShouldTerminate,
+					Fn: func(_ objc.ID, _ objc.SEL, sender objc.ID) cocoa.NSUInteger {
+						// Say the app is to quit, then post close events to all windows.
+						inputQuitRequest()
+						for _, window := range _glfw.windows {
+							window.inputWindowCloseRequest()
+						}
+						return _NSApplicationTerminateCancel
+					},
+				},
+				{
+					Cmd: sel_applicationDidChangeScreenParameters,
+					Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
+						for _, window := range _glfw.windows {
+							if window.context.client != NoAPI {
+								window.context.platform.object.Send(objc.RegisterName("update"))
+							}
+						}
+						_ = pollMonitorsNS()
+						inputMonitorConfiguration()
+					},
+				},
+				{
+					Cmd: sel_applicationWillFinishLaunching,
+					Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
+						// In the C original, this first tries to load MainMenu.nib from
+						// the bundle, and only falls back to createMenuBar() if no nib exists.
+						bundle := objc.ID(class_NSBundle).Send(sel_mainBundle)
+						mainMenuNib := cocoa.NSString_alloc().InitWithUTF8String("MainMenu")
+						nibType := cocoa.NSString_alloc().InitWithUTF8String("nib")
+						nibPath := bundle.Send(objc.RegisterName("pathForResource:ofType:"), mainMenuNib.ID, nibType.ID)
+						nibType.ID.Send(sel_release)
+						if nibPath != 0 {
+							bundle.Send(objc.RegisterName("loadNibNamed:owner:topLevelObjects:"),
+								mainMenuNib.ID,
+								objc.ID(class_NSApplication).Send(sel_sharedApplication),
+								unsafe.Pointer(&_glfw.platformWindow.nibObjects))
+						} else {
+							createMenuBar()
+						}
+						mainMenuNib.ID.Send(sel_release)
+					},
+				},
+				{
+					Cmd: sel_applicationDidFinishLaunching,
+					Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
+						nsApp := objc.ID(class_NSApplication).Send(sel_sharedApplication)
+						postEmptyEvent()
+						// In case we are unbundled, make us a proper UI application.
+						// The C code gates this on _glfw.hints.init.ns.menubar which
+						// defaults to true. Since ggwd always wants a menubar,
+						// this is called unconditionally.
+						nsApp.Send(sel_setActivationPolicy, _NSApplicationActivationPolicyRegular)
+						nsApp.Send(sel_stop, 0)
+					},
+				},
+				{
+					// The Dock icon of a running app was clicked, or the app opened again. AppKit
+					// then shows a minimized window, but not one ordered out.
+					Cmd: sel_applicationShouldHandleReopen,
+					Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID, _ bool) bool {
+						inputReopen()
+						return true
+					},
+				},
+				{
+					Cmd: sel_applicationDidHide,
+					Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
+						for _, monitor := range _glfw.monitors {
+							monitor.restoreVideoModeNS()
+						}
+					},
+				},
+				{
+					Cmd: objc.RegisterName("applicationDidBecomeActive:"),
+					Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
+						refreshIMEInputSource()
+					},
+				},
+			},
+		)
+		if err != nil {
+			cocoaAppClassesErr = fmt.Errorf("glfw: failed to register GLFWApplicationDelegate class: %w", err)
+			return
+		}
+		class_GLFWApplicationDelegate = delegate
+	})
+	return cocoaAppClassesErr
+}
+
 // platformInit performs the full macOS platform initialization.
 func platformInit() error {
 	pool := cocoa.NSAutoreleasePool_new()
 	defer pool.Release()
 
-	// Register GLFWHelper class — an NSObject subclass with a method to handle
-	// keyboard input source change notifications.
-	helper, err := objc.RegisterClass(
-		"GLFWHelper",
-		objc.GetClass("NSObject"),
-		nil,
-		nil,
-		[]objc.MethodDef{
-			{
-				Cmd: sel_selectedKeyboardInputSourceChanged,
-				Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
-					_ = updateUnicodeDataNS()
-					refreshIMEInputSource()
-				},
-			},
-		},
-	)
-	if err != nil {
-		return fmt.Errorf("glfw: failed to register GLFWHelper class: %w", err)
-	}
-	class_GLFWHelper = helper
-
-	// Register GLFWWindow, GLFWWindowDelegate, and GLFWContentView classes.
-	if err := registerGLFWClasses(); err != nil {
+	if err := registerCocoaAppClasses(); err != nil {
 		return err
 	}
-
-	// Register GLFWApplicationDelegate class — implements NSApplicationDelegate.
-	// The NSApplicationDelegate protocol is intentionally NOT declared: on
-	// macOS 14 doing so makes AppKit crash inside nextEventMatchingMask:
-	// shortly after the app activates (issue #3451). AppKit still calls our
-	// delegate methods because it falls back to respondsToSelector:.
-	delegate, err := objc.RegisterClass(
-		"GLFWApplicationDelegate",
-		objc.GetClass("NSObject"),
-		nil,
-		nil,
-		[]objc.MethodDef{
-			{
-				Cmd: sel_applicationShouldTerminate,
-				Fn: func(_ objc.ID, _ objc.SEL, sender objc.ID) uintptr {
-					// Say the app is to quit, then post close events to all windows.
-					inputQuitRequest()
-					for _, window := range _glfw.windows {
-						window.inputWindowCloseRequest()
-					}
-					return _NSApplicationTerminateCancel
-				},
-			},
-			{
-				Cmd: sel_applicationDidChangeScreenParameters,
-				Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
-					for _, window := range _glfw.windows {
-						if window.context.client != NoAPI {
-							window.context.platform.object.Send(objc.RegisterName("update"))
-						}
-					}
-					_ = pollMonitorsNS()
-					inputMonitorConfiguration()
-				},
-			},
-			{
-				Cmd: sel_applicationWillFinishLaunching,
-				Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
-					// In the C original, this first tries to load MainMenu.nib from
-					// the bundle, and only falls back to createMenuBar() if no nib exists.
-					bundle := objc.ID(class_NSBundle).Send(sel_mainBundle)
-					mainMenuNib := cocoa.NSString_alloc().InitWithUTF8String("MainMenu")
-					nibType := cocoa.NSString_alloc().InitWithUTF8String("nib")
-					nibPath := bundle.Send(objc.RegisterName("pathForResource:ofType:"), mainMenuNib.ID, nibType.ID)
-					nibType.ID.Send(sel_release)
-					if nibPath != 0 {
-						bundle.Send(objc.RegisterName("loadNibNamed:owner:topLevelObjects:"),
-							mainMenuNib.ID,
-							objc.ID(class_NSApplication).Send(sel_sharedApplication),
-							unsafe.Pointer(&_glfw.platformWindow.nibObjects))
-					} else {
-						createMenuBar()
-					}
-					mainMenuNib.ID.Send(sel_release)
-				},
-			},
-			{
-				Cmd: sel_applicationDidFinishLaunching,
-				Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
-					nsApp := objc.ID(class_NSApplication).Send(sel_sharedApplication)
-					postEmptyEvent()
-					// In case we are unbundled, make us a proper UI application.
-					// The C code gates this on _glfw.hints.init.ns.menubar which
-					// defaults to true. Since ggwd always wants a menubar,
-					// this is called unconditionally.
-					nsApp.Send(sel_setActivationPolicy, _NSApplicationActivationPolicyRegular)
-					nsApp.Send(sel_stop, 0)
-				},
-			},
-			{
-				// The Dock icon of a running app was clicked, or the app opened again. AppKit
-				// then shows a minimized window, but not one ordered out.
-				Cmd: sel_applicationShouldHandleReopen,
-				Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID, _ bool) bool {
-					inputReopen()
-					return true
-				},
-			},
-			{
-				Cmd: sel_applicationDidHide,
-				Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
-					for _, monitor := range _glfw.monitors {
-						monitor.restoreVideoModeNS()
-					}
-				},
-			},
-			{
-				Cmd: objc.RegisterName("applicationDidBecomeActive:"),
-				Fn: func(_ objc.ID, _ objc.SEL, _ objc.ID) {
-					refreshIMEInputSource()
-				},
-			},
-		},
-	)
-	if err != nil {
-		return fmt.Errorf("glfw: failed to register GLFWApplicationDelegate class: %w", err)
-	}
-	class_GLFWApplicationDelegate = delegate
 
 	// Create the shared NSApplication instance.
 	nsApp := objc.ID(class_NSApplication).Send(sel_sharedApplication)

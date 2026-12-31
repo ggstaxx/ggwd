@@ -58,6 +58,7 @@ type platformMonitorState struct {
 
 type platformCursorState struct {
 	handle _HCURSOR
+	shared bool
 }
 
 type platformLibraryWindowState struct {

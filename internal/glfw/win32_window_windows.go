@@ -486,10 +486,10 @@ func (w *Window) acquireMonitor() error {
 		// HACK: When mouse trails are enabled the cursor becomes invisible when
 		//       the OpenGL ICD switches to page flipping
 		if winver.IsWindowsXPOrGreater() {
-			if err := _SystemParametersInfoW(_SPI_GETMOUSETRAILS, 0, uintptr(unsafe.Pointer(&_glfw.platformWindow.mouseTrailSize)), 0); err != nil {
+			if err := _SystemParametersInfoW(_SPI_GETMOUSETRAILS, 0, unsafe.Pointer(&_glfw.platformWindow.mouseTrailSize), 0); err != nil {
 				return err
 			}
-			if err := _SystemParametersInfoW(_SPI_SETMOUSETRAILS, 0, 0, 0); err != nil {
+			if err := _SystemParametersInfoW(_SPI_SETMOUSETRAILS, 0, nil, 0); err != nil {
 				return err
 			}
 		}
@@ -517,7 +517,7 @@ func (w *Window) releaseMonitor() error {
 
 		// HACK: Restore mouse trail length saved in acquireMonitor
 		if winver.IsWindowsXPOrGreater() {
-			if err := _SystemParametersInfoW(_SPI_SETMOUSETRAILS, _glfw.platformWindow.mouseTrailSize, 0, 0); err != nil {
+			if err := _SystemParametersInfoW(_SPI_SETMOUSETRAILS, _glfw.platformWindow.mouseTrailSize, nil, 0); err != nil {
 				return err
 			}
 		}
@@ -602,7 +602,7 @@ func (w *Window) handlePointerMessage(uMsg uint32, wParam _WPARAM, lParam _LPARA
 		msg = pointerUpdate
 	case _WM_POINTERUP:
 		msg = pointerUp
-	case _WM_POINTERCAPTURECHANGED:
+	case _WM_POINTERCAPTURECHANGED, _WM_POINTERLEAVE:
 		msg = pointerCaptureChanged
 	default:
 		return false
@@ -1225,12 +1225,12 @@ func windowProc(hWnd windows.HWND, uMsg uint32, wParam _WPARAM, lParam _LPARAM) 
 
 		if window.customFrame() {
 			mh := _MonitorFromWindow(window.platform.handle, _MONITOR_DEFAULTTONEAREST)
-			mi, _ := _GetMonitorInfoW(mh)
-
-			mmi.ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left
-			mmi.ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top
-			mmi.ptMaxSize.x = mi.rcWork.right - mi.rcWork.left
-			mmi.ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top
+			if mi, ok := _GetMonitorInfoW(mh); ok {
+				mmi.ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left
+				mmi.ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top
+				mmi.ptMaxSize.x = mi.rcWork.right - mi.rcWork.left
+				mmi.ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top
+			}
 		}
 
 		return 0
@@ -1354,7 +1354,7 @@ func windowProc(hWnd windows.HWND, uMsg uint32, wParam _WPARAM, lParam _LPARAM) 
 			window.endTouches()
 		}
 
-	case _WM_POINTERDOWN, _WM_POINTERUPDATE, _WM_POINTERUP, _WM_POINTERCAPTURECHANGED:
+	case _WM_POINTERDOWN, _WM_POINTERUPDATE, _WM_POINTERUP, _WM_POINTERCAPTURECHANGED, _WM_POINTERLEAVE:
 		// A touch with a callback returns 0 here, without DefWindowProc. The default
 		// procedure is what makes mouse messages from a touch, so none come for it.
 		if window.handlePointerMessage(uMsg, wParam, lParam) {
@@ -1387,7 +1387,7 @@ func windowProc(hWnd windows.HWND, uMsg uint32, wParam _WPARAM, lParam _LPARAM) 
 	return uintptr(_DefWindowProcW(hWnd, uMsg, wParam, lParam))
 }
 
-var windowProcPtr = windows.NewCallbackCDecl(windowProc)
+var windowProcPtr = windows.NewCallback(windowProc)
 
 // handleToWindow is accessed only from the OS thread that created the windows: it is written when
 // a window is created or destroyed, and it is read in windowProc and in platformPollEvents. Win32
@@ -1983,7 +1983,7 @@ func (w *Window) applyWindowIconForDPI(images []*Image, dpi uint32) error {
 		if err != nil {
 			return err
 		}
-		smallIcon, err = createIcon(smallImage, 0, 0, false)
+		smallIcon, err = createIcon(smallImage, 0, 0, true)
 		if err != nil {
 			_ = _DestroyIcon(bigIcon)
 			return err
@@ -2542,9 +2542,16 @@ func (w *Window) platformSetWindowOpacity(opacity float32) error {
 		if err != nil {
 			return err
 		}
-		style &^= _WS_EX_LAYERED
-		if _, err := _SetWindowLongW(w.platform.handle, _GWL_EXSTYLE, style); err != nil {
-			return err
+		if style&_WS_EX_TRANSPARENT != 0 {
+			// Mouse passthrough relies on WS_EX_LAYERED; clear alpha without stripping the style.
+			if err := _SetLayeredWindowAttributes(w.platform.handle, 0, 255, 0); err != nil {
+				return err
+			}
+		} else {
+			style &^= _WS_EX_LAYERED
+			if _, err := _SetWindowLongW(w.platform.handle, _GWL_EXSTYLE, style); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -2600,7 +2607,9 @@ func handleWin32EndSession(ending bool) {
 
 func platformPollEvents() error {
 	if len(_glfw.errors) > 0 {
-		return _glfw.errors[0]
+		err := _glfw.errors[0]
+		_glfw.errors = _glfw.errors[:0]
+		return err
 	}
 
 	var msg _MSG
@@ -2873,14 +2882,21 @@ func (c *Cursor) platformCreateStandardCursor(shape StandardCursor) error {
 		return err
 	}
 	c.platform.handle = _HCURSOR(h)
+	c.platform.shared = true
 
 	return nil
 }
 
 func (c *Cursor) platformDestroyCursor() error {
 	if c.platform.handle != 0 {
-		if err := _DestroyIcon(_HICON(c.platform.handle)); err != nil {
-			return err
+		h := c.platform.handle
+		shared := c.platform.shared
+		c.platform.handle = 0
+		c.platform.shared = false
+		if !shared {
+			if err := _DestroyIcon(_HICON(h)); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -2911,7 +2927,7 @@ func (w *Window) GetWin32Window() (windows.HWND, error) {
 // characters across. It is three where the system does not say.
 func wheelSetting(action uint32) uint32 {
 	var n uint32
-	if err := _SystemParametersInfoW(action, 0, uintptr(unsafe.Pointer(&n)), 0); err != nil {
+	if err := _SystemParametersInfoW(action, 0, unsafe.Pointer(&n), 0); err != nil {
 		return 3
 	}
 	return n

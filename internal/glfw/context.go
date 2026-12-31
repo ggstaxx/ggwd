@@ -8,17 +8,61 @@
 package glfw
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
 )
+
+var (
+	currentContextMu sync.RWMutex
+	currentContexts  = map[uint64]*Window{}
+)
+
+func currentContextGoroutineID() uint64 {
+	var buf [64]byte
+	b := buf[:runtime.Stack(buf[:], false)]
+	b = bytes.TrimPrefix(b, []byte("goroutine "))
+	if i := bytes.IndexByte(b, ' '); i >= 0 {
+		b = b[:i]
+	}
+	id, _ := strconv.ParseUint(string(b), 10, 64)
+	return id
+}
+
+func getCurrentContext() *Window {
+	gid := currentContextGoroutineID()
+	currentContextMu.RLock()
+	w := currentContexts[gid]
+	currentContextMu.RUnlock()
+	return w
+}
+
+func setCurrentContext(w *Window) {
+	gid := currentContextGoroutineID()
+	currentContextMu.Lock()
+	if w == nil {
+		delete(currentContexts, gid)
+	} else {
+		currentContexts[gid] = w
+	}
+	currentContextMu.Unlock()
+}
+
+func clearAllCurrentContexts() {
+	currentContextMu.Lock()
+	clear(currentContexts)
+	currentContextMu.Unlock()
+}
 
 var isWaylandBackend func() bool
 
@@ -449,8 +493,9 @@ func (w *Window) refreshContextAttribs(ctxconfig *ctxconfig) (err error) {
 	if !isWayland() {
 		// Clearing the front buffer to black to avoid garbage pixels left over from
 		// previous uses of our bit of VRAM
-		glClear := w.context.getProcAddress("glClear")
-		_, _, _ = purego.SyscallN(glClear, GL_COLOR_BUFFER_BIT)
+		if glClear := w.context.getProcAddress("glClear"); glClear != 0 {
+			_, _, _ = purego.SyscallN(glClear, GL_COLOR_BUFFER_BIT)
+		}
 
 		if w.doublebuffer {
 			if err := w.context.swapBuffers(w); err != nil {
@@ -467,7 +512,7 @@ func (w *Window) MakeContextCurrent() error {
 		return NotInitialized
 	}
 
-	previous := _glfw.currentContext
+	previous := getCurrentContext()
 
 	if w != nil && w.context.client == NoAPI {
 		return fmt.Errorf("glfw: cannot make current with a window that has no OpenGL or OpenGL ES context: %w", NoWindowContext)
@@ -493,7 +538,7 @@ func GetCurrentContext() (*Window, error) {
 	if !_glfw.initialized {
 		return nil, NotInitialized
 	}
-	return _glfw.currentContext, nil
+	return getCurrentContext(), nil
 }
 
 func (w *Window) SwapBuffers() error {
@@ -545,10 +590,13 @@ func (w *Window) ExtensionSupported(extension string) (bool, error) {
 		// Check if extension is in the modern OpenGL extensions string list
 
 		glGetIntegerv := w.context.getProcAddress("glGetIntegerv")
+		glGetStringi := w.context.getProcAddress("glGetStringi")
+		if glGetIntegerv == 0 || glGetStringi == 0 {
+			return false, fmt.Errorf("glfw: entry point retrieval is broken: %w", PlatformError)
+		}
 		var count int32
 		_, _, _ = purego.SyscallN(glGetIntegerv, GL_NUM_EXTENSIONS, uintptr(unsafe.Pointer(&count)))
 
-		glGetStringi := w.context.getProcAddress("glGetStringi")
 		for i := 0; i < int(count); i++ {
 			r, _, _ := purego.SyscallN(glGetStringi, GL_EXTENSIONS, uintptr(i))
 			if r == 0 {
@@ -564,6 +612,9 @@ func (w *Window) ExtensionSupported(extension string) (bool, error) {
 		// Check if extension is in the old style OpenGL extensions string
 
 		glGetString := w.context.getProcAddress("glGetString")
+		if glGetString == 0 {
+			return false, fmt.Errorf("glfw: entry point retrieval is broken: %w", PlatformError)
+		}
 		r, _, _ := purego.SyscallN(glGetString, GL_EXTENSIONS)
 		if r == 0 {
 			return false, fmt.Errorf("glfw: extension string retrieval is broken: %w", PlatformError)

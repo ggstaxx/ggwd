@@ -379,7 +379,7 @@ func registerGLFWClasses() error {
 						return
 					}
 					state := uintptr(window.platform.object.Send(sel_occlusionState))
-					window.platform.occluded = (state & NSWindowOcclusionStateVisible) == 0
+					window.platform.occluded.Store((state & NSWindowOcclusionStateVisible) == 0)
 				},
 			},
 		},
@@ -742,6 +742,9 @@ func registerGLFWClasses() error {
 					}
 
 					contentRect := cocoa.SendRect(window.platform.view, sel_frame)
+					if contentRect.Size.Width <= 0 || contentRect.Size.Height <= 0 {
+						return
+					}
 					fbRect := cocoa.SendRectRect(window.platform.view, sel_convertRectToBacking, contentRect)
 					xscale := fbRect.Size.Width / contentRect.Size.Width
 					yscale := fbRect.Size.Height / contentRect.Size.Height
@@ -909,12 +912,12 @@ func registerGLFWClasses() error {
 				Fn: func(self objc.ID, _ objc.SEL) nsRange {
 					window := getGoWindow(self)
 					if window != nil && window.platform.markedText != 0 {
-						length := cocoa.Send[uintptr](window.platform.markedText, sel_length)
+						length := cocoa.Send[cocoa.NSUInteger](window.platform.markedText, sel_length)
 						if length > 0 {
-							return nsRange{Location: uintptr(utf16Length(window.native.before)), Length: length}
+							return nsRange{Location: cocoa.NSUInteger(utf16Length(window.native.before)), Length: length}
 						}
 					}
-					return nsRange{Location: uintptr(math.MaxInt), Length: 0} // NSNotFound
+					return nsRange{Location: cocoa.NSUInteger(math.MaxInt), Length: 0} // NSNotFound
 				},
 			},
 			{
@@ -923,15 +926,15 @@ func registerGLFWClasses() error {
 					if w := getGoWindow(self); w != nil && w.native.textEnabled {
 						prefix := utf16Length(w.native.before)
 						if w.platform.markedText != 0 {
-							if markLen := int(cocoa.Send[uintptr](w.platform.markedText, sel_length)); markLen > 0 {
+							if markLen := int(cocoa.Send[cocoa.NSUInteger](w.platform.markedText, sel_length)); markLen > 0 {
 								start := min(max(w.native.selectionStart, 0), markLen)
 								end := min(max(w.native.selectionEnd, start), markLen)
-								return nsRange{Location: uintptr(prefix + start), Length: uintptr(end - start)}
+								return nsRange{Location: cocoa.NSUInteger(prefix + start), Length: cocoa.NSUInteger(end - start)}
 							}
 						}
-						return nsRange{Location: uintptr(prefix), Length: 0}
+						return nsRange{Location: cocoa.NSUInteger(prefix), Length: 0}
 					}
-					return nsRange{Location: uintptr(math.MaxInt), Length: 0} // NSNotFound
+					return nsRange{Location: cocoa.NSUInteger(math.MaxInt), Length: 0} // NSNotFound
 				},
 			},
 			{
@@ -995,7 +998,7 @@ func registerGLFWClasses() error {
 					// The Korean IME reads back the syllable before the caret
 					// and replaces it as each jamo joins it; without the text
 					// every jamo stays apart.
-					sub, got, ok := window.textInRange(int(r.Location), int(r.Length))
+					sub, got, ok := window.textInRange(r.Location, r.Length)
 					if !ok {
 						return 0
 					}
@@ -1023,7 +1026,7 @@ func registerGLFWClasses() error {
 					// Get the string from the text object.
 					// The text parameter can be either NSString or NSAttributedString.
 					characters := text
-					if text.Send(sel_isKindOfClass, objc.ID(class_NSAttributedString)) != 0 {
+					if byte(text.Send(sel_isKindOfClass, objc.ID(class_NSAttributedString))) != 0 {
 						characters = text.Send(sel_string)
 					}
 					str := cocoa.NSString{ID: characters}
@@ -1040,16 +1043,16 @@ func registerGLFWClasses() error {
 			},
 			{
 				Cmd: sel_characterIndexForPoint,
-				Fn: func(self objc.ID, _ objc.SEL, _ cocoa.NSPoint) uintptr {
+				Fn: func(self objc.ID, _ objc.SEL, _ cocoa.NSPoint) cocoa.NSUInteger {
 					if window := getGoWindow(self); window != nil && window.native.ordered {
-						return uintptr(math.MaxInt) // NSNotFound
+						return cocoa.NSUInteger(math.MaxInt) // NSNotFound
 					}
 					return 0
 				},
 			},
 			{
 				Cmd: sel_firstRectForCharacterRange_actualRange,
-				Fn: func(self objc.ID, _ objc.SEL, _ nsRange, _ uintptr) cocoa.NSRect {
+				Fn: func(self objc.ID, _ objc.SEL, _ nsRange, _ unsafe.Pointer) cocoa.NSRect {
 					window := getGoWindow(self)
 					if window == nil || !window.hasVisibleTextRect() {
 						return cocoa.NSRect{}
@@ -1106,11 +1109,11 @@ func registerGLFWClasses() error {
 			// Drag and drop.
 			{
 				Cmd: objc.RegisterName("draggingEntered:"),
-				Fn: func(self objc.ID, _ objc.SEL, sender objc.ID) uintptr {
+				Fn: func(self objc.ID, _ objc.SEL, sender objc.ID) cocoa.NSUInteger {
 					return cocoaDrag(self, sender, DragEntered)
 				},
 			},
-			{Cmd: objc.RegisterName("draggingUpdated:"), Fn: func(self objc.ID, _ objc.SEL, sender objc.ID) uintptr { return cocoaDrag(self, sender, DragMoved) }},
+			{Cmd: objc.RegisterName("draggingUpdated:"), Fn: func(self objc.ID, _ objc.SEL, sender objc.ID) cocoa.NSUInteger { return cocoaDrag(self, sender, DragMoved) }},
 			{Cmd: objc.RegisterName("draggingExited:"), Fn: func(self objc.ID, _ objc.SEL, sender objc.ID) { cocoaDrag(self, sender, DragExited) }},
 			{Cmd: objc.RegisterName("draggingEnded:"), Fn: func(self objc.ID, _ objc.SEL, sender objc.ID) { cocoaDrag(self, sender, DragEnded) }},
 			{
@@ -1128,8 +1131,9 @@ func registerGLFWClasses() error {
 
 					if paths := cocoaDragPaths(sender); len(paths) > 0 {
 						window.inputDrop(paths)
+						return true
 					}
-					return true
+					return false
 				},
 			},
 		},
@@ -1362,7 +1366,7 @@ func createNativeWindow(window *Window, wndconfig *wndconfig, fbconfig_ *fbconfi
 
 	// Disable window tabbing (macOS 10.12+).
 	sel_setTabbingMode := objc.RegisterName("setTabbingMode:")
-	if nsWindow.Send(objc.RegisterName("respondsToSelector:"), sel_setTabbingMode) != 0 {
+	if byte(nsWindow.Send(objc.RegisterName("respondsToSelector:"), sel_setTabbingMode)) != 0 {
 		nsWindow.Send(sel_setTabbingMode, uintptr(2)) // NSWindowTabbingModeDisallowed = 2
 	}
 
@@ -1451,6 +1455,16 @@ func (w *Window) platformDestroyWindow() error {
 
 	if _glfw.platformWindow.disabledCursorWindow == w {
 		_glfw.platformWindow.disabledCursorWindow = nil
+		cgAssociateMouseAndMouseCursorPosition(1)
+		if _glfw.platformWindow.cursorHidden {
+			objc.ID(class_NSCursor).Send(sel_unhide)
+			_glfw.platformWindow.cursorHidden = false
+		}
+	}
+
+	if w.platform.markedText != 0 {
+		w.platform.markedText.Send(sel_release)
+		w.platform.markedText = 0
 	}
 
 	if w.platform.lastMouseDown != 0 {
@@ -1482,8 +1496,7 @@ func (w *Window) platformDestroyWindow() error {
 	}
 
 	if w.platform.view != 0 {
-		// The view's theGoWindows entry is removed in the dealloc callback, which fires
-		// only after the container releases its subviews.
+		delete(theGoWindows, w.platform.view)
 		w.platform.view.Send(sel_release)
 		w.platform.view = 0
 	}
@@ -1643,6 +1656,15 @@ func (w *Window) platformGetWindowContentScale() (xscale, yscale float64, err er
 	defer pool.Release()
 
 	points := cocoa.SendRect(w.platform.view, sel_frame)
+	if points.Size.Width <= 0 || points.Size.Height <= 0 {
+		if w.platform.object != 0 {
+			s := cocoa.Send[float64](w.platform.object, sel_backingScaleFactor)
+			if s > 0 {
+				return s, s, nil
+			}
+		}
+		return 1, 1, nil
+	}
 	pixels := cocoa.SendRectRect(w.platform.view, sel_convertRectToBacking, points)
 
 	return pixels.Size.Width / points.Size.Width, pixels.Size.Height / points.Size.Height, nil
@@ -2136,7 +2158,7 @@ func (c *Cursor) platformCreateCursor(img *image.NRGBA, xhot, yhot int) error {
 		true,                         // hasAlpha
 		false,                        // isPlanar
 		nsCalibratedRGBColorSpace.ID, // colorSpaceName
-		uintptr(1<<0),                // bitmapFormat: NSBitmapFormatAlphaNonpremultiplied = 1 << 0
+		uintptr(1<<1), // bitmapFormat: NSBitmapFormatAlphaNonpremultiplied = 1 << 1
 		uintptr(w*4),                 // bytesPerRow
 		uintptr(32),                  // bitsPerPixel
 	)
@@ -2329,8 +2351,8 @@ func platformGetScancodeName(scancode int) (string, error) {
 	}
 
 	const (
-		kUCKeyActionDisplay          = 3
-		kUCKeyTranslateNoDeadKeysBit = 0
+		kUCKeyActionDisplay           = 3
+		kUCKeyTranslateNoDeadKeysMask = 1 << 0
 	)
 
 	var deadKeyState uint32
@@ -2347,7 +2369,7 @@ func platformGetScancodeName(scancode int) (string, error) {
 		kUCKeyActionDisplay,
 		0,
 		uint32(_glfw.platformWindow.tis.GetKbdType()),
-		kUCKeyTranslateNoDeadKeysBit,
+		kUCKeyTranslateNoDeadKeysMask,
 		&deadKeyState,
 		len(characters),
 		&characterCount,

@@ -129,12 +129,12 @@ func makeContextCurrentGLX(window *Window) error {
 		if !glx.MakeCurrent(_glfw.platformWindow.display,
 			window.context.platform.glx.window,
 			window.context.platform.glx.handle) {
-			_glfw.currentContext = nil
+			setCurrentContext(nil)
 			return fmt.Errorf("glfw: glx: failed to make context current: %w", PlatformError)
 		}
-		_glfw.currentContext = window
+		setCurrentContext(window)
 	} else {
-		_glfw.currentContext = nil
+		setCurrentContext(nil)
 		if !glx.MakeCurrent(_glfw.platformWindow.display, _None, 0) {
 			return fmt.Errorf("glfw: glx: failed to clear current context: %w", PlatformError)
 		}

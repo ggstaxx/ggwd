@@ -80,15 +80,17 @@ func (w *Window) platformSetTextInputRect() {
 
 func immString(ctx uintptr, index uintptr) string {
 	n, _, _ := immGetComposition.Call(ctx, index, 0, 0)
-	if int32(n) <= 0 {
+	nb := int(int32(n))
+	if nb < 2 {
 		return ""
 	}
-	buf := make([]uint16, int(n)/2)
-	got, _, _ := immGetComposition.Call(ctx, index, uintptr(unsafe.Pointer(&buf[0])), n)
-	if int32(got) <= 0 {
+	buf := make([]uint16, nb/2)
+	got, _, _ := immGetComposition.Call(ctx, index, uintptr(unsafe.Pointer(&buf[0])), uintptr(nb))
+	gotb := int(int32(got))
+	if gotb < 2 {
 		return ""
 	}
-	return windows.UTF16ToString(buf[:min(len(buf), int(got)/2)])
+	return windows.UTF16ToString(buf[:min(len(buf), gotb/2)])
 }
 
 // handleNativeMessage returns before DefWindowProc for handled compositions so
@@ -114,7 +116,9 @@ func (w *Window) handleNativeMessage(msg uint32, wp, lp uintptr) (uintptr, bool)
 		w.inputComposition("", 0, 0, false)
 		return 0, true
 	case 0x010e: // WM_IME_ENDCOMPOSITION
-		w.inputComposition("", 0, 0, true)
+		if w.native.composing {
+			w.inputComposition("", 0, 0, true)
+		}
 		return 0, true
 	case 0x010f: // WM_IME_COMPOSITION
 		ctx, _, _ := immGetContext.Call(uintptr(w.platform.handle))
@@ -124,10 +128,12 @@ func (w *Window) handleNativeMessage(msg uint32, wp, lp uintptr) (uintptr, bool)
 		defer immReleaseContext.Call(uintptr(w.platform.handle), ctx)
 		if lp&0x800 != 0 { // GCS_RESULTSTR
 			text := immString(ctx, 0x800)
-			w.inputComposition("", 0, 0, true)
+			if w.native.composing {
+				w.inputComposition("", 0, 0, true)
+			}
 			if text != "" {
 				if w.native.text != nil {
-					w.native.text(text, 0, 0, false, false, "", w.nextIMESeq())
+					w.emitNativeText(text, 0, 0, false, "")
 				} else {
 					for _, r := range text {
 						w.inputChar(r, getKeyMods(), true)
@@ -138,18 +144,26 @@ func (w *Window) handleNativeMessage(msg uint32, wp, lp uintptr) (uintptr, bool)
 		}
 		if lp&(0x8|0x80|0x10) != 0 { // GCS_COMPSTR | GCS_CURSORPOS | GCS_COMPATTR
 			text := immString(ctx, 8)
+			if text == "" {
+				if w.native.composing {
+					w.inputComposition("", 0, 0, true)
+				}
+				return 0, true
+			}
 			cursor, _, _ := immGetComposition.Call(ctx, 0x80, 0, 0)
 			pos := utf16ByteOffset(text, max(0, int(int32(cursor))))
 			start, end := pos, pos
 			if n, _, _ := immGetComposition.Call(ctx, 0x10, 0, 0); int32(n) > 0 {
-				attrs := make([]byte, int(n))
-				got, _, _ := immGetComposition.Call(ctx, 0x10, uintptr(unsafe.Pointer(&attrs[0])), n)
-				if int32(got) > 0 {
-					for i, attr := range attrs[:min(len(attrs), int(got))] {
+				nb := int(int32(n))
+				attrs := make([]byte, nb)
+				got, _, _ := immGetComposition.Call(ctx, 0x10, uintptr(unsafe.Pointer(&attrs[0])), uintptr(nb))
+				gotb := int(int32(got))
+				if gotb > 0 {
+					for i, attr := range attrs[:min(len(attrs), gotb)] {
 						if attr == 1 || attr == 3 { // ATTR_TARGET_CONVERTED / ATTR_TARGET_NOTCONVERTED
 							start = utf16ByteOffset(text, i)
 							j := i + 1
-							for j < int(got) && j < len(attrs) && (attrs[j] == 1 || attrs[j] == 3) {
+							for j < gotb && j < len(attrs) && (attrs[j] == 1 || attrs[j] == 3) {
 								j++
 							}
 							end = utf16ByteOffset(text, j)
@@ -160,7 +174,9 @@ func (w *Window) handleNativeMessage(msg uint32, wp, lp uintptr) (uintptr, bool)
 			}
 			w.inputComposition(text, start, end, false)
 		} else if lp == 0 {
-			w.inputComposition("", 0, 0, true)
+			if w.native.composing {
+				w.inputComposition("", 0, 0, true)
+			}
 		}
 		return 0, true
 	}

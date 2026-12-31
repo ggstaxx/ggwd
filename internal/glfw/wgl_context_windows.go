@@ -243,12 +243,12 @@ func (w *Window) choosePixelFormat(ctxconfig *ctxconfig, fbconfig_ *fbconfig) (i
 func makeContextCurrentWGL(window *Window) error {
 	if window != nil {
 		if err := wglMakeCurrent(window.context.platform.dc, window.context.platform.handle); err != nil {
-			_glfw.currentContext = nil
+			setCurrentContext(nil)
 			return err
 		}
-		_glfw.currentContext = window
+		setCurrentContext(window)
 	} else {
-		_glfw.currentContext = nil
+		setCurrentContext(nil)
 		if err := wglMakeCurrent(0, 0); err != nil {
 			return err
 		}
@@ -332,10 +332,15 @@ func extensionSupportedWGL(extension string) bool {
 
 func getProcAddressWGL(procname string) uintptr {
 	proc := wglGetProcAddress(procname)
-	if proc != 0 {
+	// Per Microsoft docs, wglGetProcAddress may return 0, 1, 2, 3, or -1 on failure.
+	if proc > 3 && proc != ^uintptr(0) {
 		return proc
 	}
-	return opengl32.NewProc(procname).Addr()
+	p := opengl32.NewProc(procname)
+	if p.Find() != nil {
+		return 0
+	}
+	return p.Addr()
 }
 
 func destroyContextWGL(window *Window) error {

@@ -319,6 +319,7 @@ const (
 	_WM_PAINT                                                  = 0x000f
 	_WM_POINTERCAPTURECHANGED                                  = 0x024C
 	_WM_POINTERDOWN                                            = 0x0246
+	_WM_POINTERLEAVE                                           = 0x024A
 	_WM_POINTERUP                                              = 0x0247
 	_WM_POINTERUPDATE                                          = 0x0245
 	_WM_QUIT                                                   = 0x0012
@@ -775,6 +776,7 @@ var (
 	procSwapBuffers         = gdi32.NewProc("SwapBuffers")
 
 	procGetModuleHandleExW      = kernel32.NewProc("GetModuleHandleExW")
+	procSetLastError            = kernel32.NewProc("SetLastError")
 	procSetThreadExecutionState = kernel32.NewProc("SetThreadExecutionState")
 
 	procWGLCreateContext     = opengl32.NewProc("wglCreateContext")
@@ -822,6 +824,7 @@ var (
 	procEnumDisplaySettingsExW        = user32.NewProc("EnumDisplaySettingsExW")
 	procFlashWindow                   = user32.NewProc("FlashWindow")
 	procGetActiveWindow               = user32.NewProc("GetActiveWindow")
+	procGetClassLongW                 = user32.NewProc("GetClassLongW")
 	procGetClassLongPtrW              = user32.NewProc("GetClassLongPtrW")
 	procGetClientRect                 = user32.NewProc("GetClientRect")
 	procGetCursorPos                  = user32.NewProc("GetCursorPos")
@@ -1268,8 +1271,13 @@ func _GetActiveWindow() windows.HWND {
 }
 
 func _GetClassLongPtrW(hWnd windows.HWND, nIndex int32) (uintptr, error) {
-	r, _, e := procGetClassLongPtrW.Call(uintptr(hWnd), uintptr(nIndex))
-	if r == 0 {
+	proc := procGetClassLongPtrW
+	if unsafe.Sizeof(uintptr(0)) == 4 {
+		proc = procGetClassLongW
+	}
+	_, _, _ = procSetLastError.Call(0)
+	r, _, e := proc.Call(uintptr(hWnd), uintptr(nIndex))
+	if r == 0 && e != nil && !errors.Is(e, windows.ERROR_SUCCESS) {
 		return 0, fmt.Errorf("glfw: GetClassLongPtrW failed: %w", e)
 	}
 	return r, nil
@@ -1386,6 +1394,9 @@ func _GetDpiForMonitor(hmonitor _HMONITOR, dpiType _MONITOR_DPI_TYPE) (dpiX, dpi
 
 // _GetPointerType returns the pointer type of a pointer ID, such as PT_TOUCH.
 func _GetPointerType(id uint32) (uint32, error) {
+	if err := procGetPointerType.Find(); err != nil {
+		return 0, err
+	}
 	var pointerType uint32
 	r, _, e := procGetPointerType.Call(uintptr(id), uintptr(unsafe.Pointer(&pointerType)))
 	if int32(r) == 0 && !errors.Is(e, windows.ERROR_SUCCESS) {
@@ -1535,11 +1546,8 @@ func _PtInRect(lprc *_RECT, pt _POINT) bool {
 		r, _, _ = procPtInRect.Call(uintptr(unsafe.Pointer(lprc)), uintptr(pt.pack64()))
 	} else {
 		switch runtime.GOARCH {
-		case "386":
+		case "386", "arm":
 			r, _, _ = procPtInRect.Call(uintptr(unsafe.Pointer(lprc)), uintptr(pt.x), uintptr(pt.y))
-		case "arm":
-			// Adjust the alignment for ARM.
-			r, _, _ = procPtInRect.Call(uintptr(unsafe.Pointer(lprc)), 0, uintptr(pt.x), uintptr(pt.y))
 		default:
 			panic(fmt.Sprintf("glfw: GOARCH=%s is not supported", runtime.GOARCH))
 		}
@@ -1727,8 +1735,9 @@ func _SwapBuffers(unnamedParam1 _HDC) error {
 	return nil
 }
 
-func _SystemParametersInfoW(uiAction uint32, uiParam uint32, pvParam uintptr, fWinIni uint32) error {
-	r, _, e := procSystemParametersInfoW.Call(uintptr(uiAction), uintptr(uiParam), pvParam, uintptr(fWinIni))
+func _SystemParametersInfoW(uiAction uint32, uiParam uint32, pvParam unsafe.Pointer, fWinIni uint32) error {
+	r, _, e := procSystemParametersInfoW.Call(uintptr(uiAction), uintptr(uiParam), uintptr(pvParam), uintptr(fWinIni))
+	runtime.KeepAlive(pvParam)
 	if int32(r) == 0 && !errors.Is(e, windows.ERROR_SUCCESS) {
 		return fmt.Errorf("glfw: SystemParametersInfoW failed: %w", e)
 	}

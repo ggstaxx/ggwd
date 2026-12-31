@@ -74,11 +74,8 @@ func _RtlVerifyVersionInfo(versionInfo *_OSVERSIONINFOEXW, typeMask uint32, cond
 		r, _, _ = procRtlVerifyVersionInfo.Call(uintptr(unsafe.Pointer(versionInfo)), uintptr(typeMask), uintptr(conditionMask))
 	} else {
 		switch runtime.GOARCH {
-		case "386":
+		case "386", "arm":
 			r, _, _ = procRtlVerifyVersionInfo.Call(uintptr(unsafe.Pointer(versionInfo)), uintptr(typeMask), uintptr(conditionMask), uintptr(conditionMask>>32))
-		case "arm":
-			// Adjust the alignment for ARM.
-			r, _, _ = procRtlVerifyVersionInfo.Call(uintptr(unsafe.Pointer(versionInfo)), uintptr(typeMask), 0, uintptr(conditionMask), uintptr(conditionMask>>32))
 		default:
 			panic(fmt.Sprintf("winver: GOARCH=%s is not supported", runtime.GOARCH))
 		}

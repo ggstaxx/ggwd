@@ -234,8 +234,6 @@ type library struct {
 
 	monitors []*Monitor
 
-	currentContext *Window
-
 	callbacks struct {
 		monitor       MonitorCallback
 		monitorConfig func()

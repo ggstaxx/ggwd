@@ -164,10 +164,12 @@ type cgRect struct {
 }
 
 // nsRange matches the Foundation NSRange struct layout.
+// Fields use cocoa.NSUInteger (uint) rather than uintptr so purego emits the
+// valid ObjC type encoding "{nsRange=QQ}" instead of "{nsRange=^^}".
 type nsRange struct {
 	_        structs.HostLayout
-	Location uintptr
-	Length   uintptr
+	Location cocoa.NSUInteger
+	Length   cocoa.NSUInteger
 }
 
 // Framework handles.

@@ -164,7 +164,7 @@ func getMonitorNameNS(displayID uint32) string {
 		// HACK: Compare unit numbers instead of display IDs to work around
 		//       display replacement on machines with automatic graphics switching
 		if cgDisplayUnitNumber(sid) == cgDisplayUnitNumber(displayID) {
-			if screen.Send(objc.RegisterName("respondsToSelector:"), sel_localizedName) != 0 {
+			if byte(screen.Send(objc.RegisterName("respondsToSelector:"), sel_localizedName)) != 0 {
 				if name := cstrings.NSStringToString(screen.Send(sel_localizedName)); name != "" {
 					return name
 				}
@@ -247,7 +247,7 @@ func getMonitorNameNS(displayID uint32) string {
 
 	size := cfStringGetMaximumSizeForEncoding(cfStringGetLength(nameRef), kCFStringEncodingUTF8)
 	buf := make([]byte, size+1)
-	cfStringGetCString(nameRef, &buf[0], size, kCFStringEncodingUTF8)
+	cfStringGetCString(nameRef, &buf[0], size+1, kCFStringEncodingUTF8)
 	return cStringToGoString(buf)
 }
 
@@ -323,7 +323,8 @@ func pollMonitorsNS() error {
 			if m != nil && m.platform.unitNumber == unitNumber {
 				disconnected[j] = nil
 				alreadyKnown = true
-				// Update the screen reference for the already-known monitor.
+				// Update the display ID and screen reference after automatic graphics switching.
+				m.platform.displayID = display
 				m.platform.screen = nsScreenForDisplayID(display)
 				break
 			}
@@ -341,13 +342,19 @@ func pollMonitorsNS() error {
 		monitor.platform.unitNumber = unitNumber
 		monitor.platform.screen = nsScreenForDisplayID(display)
 
-		mode := cgDisplayCopyDisplayMode(display)
-		if cgDisplayModeGetRefreshRate(mode) == 0.0 {
+		if mode := cgDisplayCopyDisplayMode(display); mode != 0 {
+			if cgDisplayModeGetRefreshRate(mode) == 0.0 {
+				monitor.platform.fallbackRefreshRate = getFallbackRefreshRate(display)
+			}
+			cfRelease(mode)
+		} else {
 			monitor.platform.fallbackRefreshRate = getFallbackRefreshRate(display)
 		}
-		cfRelease(mode)
 
 		typ := _GLFW_INSERT_LAST
+		if display == cgMainDisplayID() {
+			typ = _GLFW_INSERT_FIRST
+		}
 
 		if err := inputMonitor(monitor, Connected, typ); err != nil {
 			return err

@@ -132,6 +132,11 @@ func (w *Window) placeTrafficLights() {
 		return
 	}
 	window := w.platform.object
+	// In native macOS fullscreen, AppKit reparents the titlebar container into
+	// NSToolbarFullScreenWindow; placing it relative to windowFrame pushes buttons off-screen.
+	if cocoa.NSUInteger(cocoa.MsgSend0(window, sel_styleMask))&cocoa.NSWindowStyleMaskFullScreen != 0 {
+		return
+	}
 	var buttons [3]objc.ID
 	for i := range buttons {
 		buttons[i] = window.Send(sel_standardWindowButton, i) // close, miniaturize, zoom
@@ -177,6 +182,7 @@ func (w *Window) StartDrag() {
 	}
 	w.platform.object.Send(sel_performWindowDragWithEvent, down)
 	if objc.ID(objc.GetClass("NSEvent")).Send(sel_pressedMouseButtons)&1 == 0 {
+		w.clearMouseDown()
 		w.inputMouseClick(MouseButton1, Release, 0)
 	}
 }

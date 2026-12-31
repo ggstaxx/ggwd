@@ -15,12 +15,15 @@
 package glfw
 
 import (
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
 
 	"github.com/ggstaxx/ggwd/internal/cocoa"
 )
+
+var nextRunLoopWaiterID atomic.Uintptr
 
 // MainRunLoopWaiter waits in the main thread's run loop. Its source is what Wake signals: a signal
 // stays until a run has taken it, so one that comes before Wait is not lost.
@@ -56,8 +59,9 @@ func newRunLoopWaiter(get string) *MainRunLoopWaiter {
 
 	// A CFRunLoopSourceContext of version 0 with no callbacks, which is copied: to be signaled is
 	// all the source is for. Its info, which nothing reads, makes it the waiter's own: a run loop
-	// leaves out a source equal to one it has, and AppKit has one with nothing set.
-	context := [10]uintptr{1: uintptr(unsafe.Pointer(w))}
+	// leaves out a source equal to one it has, and AppKit has one with nothing set. Use a unique
+	// non-pointer integer cookie rather than a Go heap pointer.
+	context := [10]uintptr{1: nextRunLoopWaiterID.Add(1)}
 	w.loop, w.mode = getLoop(), uintptr(nsDefaultRunLoopMode.ID)
 	w.source = create(0, 0, unsafe.Pointer(&context))
 	add(w.loop, w.source, w.mode)

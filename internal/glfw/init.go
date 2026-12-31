@@ -31,6 +31,7 @@ func terminate() error {
 		return err
 	}
 
+	clearAllCurrentContexts()
 	_glfw.initialized = false
 
 	return nil

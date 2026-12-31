@@ -23,7 +23,7 @@ func monitorCallback(handle _HMONITOR, dc _HDC, rect *_RECT, monitor *Monitor /*
 	return 1
 }
 
-var monitorCallbackPtr = windows.NewCallbackCDecl(monitorCallback)
+var monitorCallbackPtr = windows.NewCallback(monitorCallback)
 
 func createMonitor(adapter *_DISPLAY_DEVICEW, display *_DISPLAY_DEVICEW) (*Monitor, error) {
 	var name string
@@ -131,7 +131,7 @@ adapterLoop:
 			for i, monitor := range disconnected {
 				if monitor != nil && monitor.platform.displayName == windows.UTF16ToString(display.DeviceName[:]) {
 					disconnected[i] = nil
-					err := _EnumDisplayMonitors(0, nil, monitorCallbackPtr, _LPARAM(unsafe.Pointer(_glfw.monitors[i])))
+					err := _EnumDisplayMonitors(0, nil, monitorCallbackPtr, _LPARAM(unsafe.Pointer(monitor)))
 					if err != nil {
 						return err
 					}
@@ -145,7 +145,7 @@ adapterLoop:
 				return err
 			}
 			if monitor == nil {
-				return nil
+				continue displayLoop
 			}
 
 			if err := inputMonitor(monitor, Connected, typ); err != nil {
@@ -158,8 +158,12 @@ adapterLoop:
 		//       (as sometimes happens), add it directly as a monitor
 		if !found {
 			for i, monitor := range disconnected {
-				if monitor != nil && monitor.platform.displayName == windows.UTF16ToString(adapter.DeviceName[:]) {
+				if monitor != nil && monitor.platform.displayName == "" && monitor.platform.adapterName == windows.UTF16ToString(adapter.DeviceName[:]) {
 					disconnected[i] = nil
+					err := _EnumDisplayMonitors(0, nil, monitorCallbackPtr, _LPARAM(unsafe.Pointer(monitor)))
+					if err != nil {
+						return err
+					}
 					continue adapterLoop
 				}
 			}
@@ -169,7 +173,7 @@ adapterLoop:
 				return err
 			}
 			if monitor == nil {
-				return nil
+				continue adapterLoop
 			}
 
 			if err := inputMonitor(monitor, Connected, typ); err != nil {

@@ -12,21 +12,25 @@ import (
 	"unsafe"
 )
 
-var dropOLE = windows.NewLazySystemDLL("ole32.dll")
 var (
+	dropOLE             = windows.NewLazySystemDLL("ole32.dll")
+	dropKernel32        = windows.NewLazySystemDLL("kernel32.dll")
 	dropOleInitialize   = dropOLE.NewProc("OleInitialize")
 	dropOleUninitialize = dropOLE.NewProc("OleUninitialize")
 	dropRegister        = dropOLE.NewProc("RegisterDragDrop")
 	dropRevoke          = dropOLE.NewProc("RevokeDragDrop")
 	dropReleaseMedium   = dropOLE.NewProc("ReleaseStgMedium")
+	dropGlobalAlloc     = dropKernel32.NewProc("GlobalAlloc")
+	dropGlobalFree      = dropKernel32.NewProc("GlobalFree")
 )
 
-var dropTargets sync.Map                          // uintptr -> *dropTarget; keeps COM instances alive
+var dropTargets sync.Map                          // native stub uintptr -> *dropTarget
 var windowDropTargets = map[*Window]*dropTarget{} // main thread only
 
 type dropTarget struct {
-	vtable *[7]uintptr
+	stub   uintptr // native GlobalAlloc'd [8]uintptr: [0]=&[1], [1..7]=COM vtable (zero Go pointers)
 	refs   atomic.Uint32
+	mu     sync.Mutex
 	window *Window
 	paths  []string
 	x, y   float64
@@ -73,14 +77,38 @@ func dropRelease(self uintptr) uintptr {
 	if d == nil {
 		return 0
 	}
-	n := d.refs.Add(^uint32(0))
-	if n == 0 {
-		dropTargets.Delete(self)
+	for {
+		cur := d.refs.Load()
+		if cur == 0 {
+			return 0
+		}
+		if d.refs.CompareAndSwap(cur, cur-1) {
+			if cur == 1 {
+				dropTargets.Delete(self)
+				dropGlobalFree.Call(self)
+			}
+			return uintptr(cur - 1)
+		}
 	}
-	return uintptr(n)
+}
+
+func allocDropStub() uintptr {
+	const gptr = 0x0040 // GMEM_FIXED | GMEM_ZEROINIT
+	ptr, _, _ := dropGlobalAlloc.Call(gptr, unsafe.Sizeof([8]uintptr{}))
+	if ptr == 0 {
+		return 0
+	}
+	slots := (*[8]uintptr)(unsafe.Pointer(ptr))
+	slots[0] = ptr + unsafe.Sizeof(uintptr(0))
+	copy(slots[1:], dropVtable[:])
+	return ptr
 }
 
 func (w *Window) platformEnableDrag() error {
+	if w.native.drag == nil {
+		w.destroyDropTarget()
+		return nil
+	}
 	if windowDropTargets[w] != nil {
 		return nil
 	}
@@ -88,9 +116,13 @@ func (w *Window) platformEnableDrag() error {
 	if int32(hr) < 0 {
 		return fmt.Errorf("glfw: OleInitialize: HRESULT %#x", uint32(hr))
 	}
-	d := &dropTarget{vtable: &dropVtable, window: w}
+	ptr := allocDropStub()
+	if ptr == 0 {
+		dropOleUninitialize.Call()
+		return fmt.Errorf("glfw: GlobalAlloc failed for drop target")
+	}
+	d := &dropTarget{stub: ptr, window: w}
 	d.refs.Store(1)
-	ptr := uintptr(unsafe.Pointer(d))
 	dropTargets.Store(ptr, d)
 	hr, _, _ = dropRegister.Call(uintptr(w.platform.handle), ptr)
 	if int32(hr) < 0 {
@@ -106,8 +138,11 @@ func (w *Window) destroyDropTarget() {
 	if d := windowDropTargets[w]; d != nil {
 		dropRevoke.Call(uintptr(w.platform.handle))
 		delete(windowDropTargets, w)
+		d.mu.Lock()
 		d.window = nil
-		dropRelease(uintptr(unsafe.Pointer(d)))
+		d.paths = nil
+		d.mu.Unlock()
+		dropRelease(d.stub)
 		dropOleUninitialize.Call()
 	}
 }
@@ -149,7 +184,7 @@ func dropPaths(data uintptr) []string {
 	return paths
 }
 
-func (d *dropTarget) send(phase int, x, y int32, effect *uint32) {
+func (d *dropTarget) sendLocked(phase int, x, y int32, effect *uint32) {
 	if effect != nil {
 		*effect &= 1
 	} // only copying files is supported
@@ -174,23 +209,31 @@ func (d *dropTarget) send(phase int, x, y int32, effect *uint32) {
 
 func dropEnter(self, data uintptr, x, y int32, effect *uint32) uintptr {
 	if d := dropObject(self); d != nil {
+		d.mu.Lock()
+		defer d.mu.Unlock()
 		d.paths = dropPaths(data)
-		d.send(DragEntered, x, y, effect)
+		d.sendLocked(DragEntered, x, y, effect)
 	}
 	return 0
 }
 
 func dropOver(self uintptr, x, y int32, effect *uint32) uintptr {
 	if d := dropObject(self); d != nil {
-		d.send(DragMoved, x, y, effect)
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.sendLocked(DragMoved, x, y, effect)
 	}
 	return 0
 }
 
 func dropLeave(self uintptr) uintptr {
-	if d := dropObject(self); d != nil && d.window != nil {
-		if f := d.window.native.drag; f != nil && len(d.paths) > 0 {
-			f(DragExited, d.x, d.y, nil)
+	if d := dropObject(self); d != nil {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.window != nil && len(d.paths) > 0 {
+			if f := d.window.native.drag; f != nil {
+				f(DragExited, d.x, d.y, nil)
+			}
 		}
 		d.paths = nil
 	}
@@ -198,17 +241,24 @@ func dropLeave(self uintptr) uintptr {
 }
 
 func dropFiles(self, data uintptr, x, y int32, effect *uint32) uintptr {
-	if d := dropObject(self); d != nil && d.window != nil {
-		d.paths = dropPaths(data)
-		d.send(DragMoved, x, y, effect)
-		if len(d.paths) > 0 && effect != nil && *effect != 0 {
-			d.window.inputCursorPos(d.x, d.y, getKeyMods())
-			d.window.inputDrop(d.paths)
+	if d := dropObject(self); d != nil {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.window != nil {
+			hadPaths := len(d.paths) > 0
+			d.paths = dropPaths(data)
+			d.sendLocked(DragMoved, x, y, effect)
+			if len(d.paths) > 0 && effect != nil && *effect != 0 {
+				d.window.inputCursorPos(d.x, d.y, getKeyMods())
+				d.window.inputDrop(d.paths)
+			}
+			if hadPaths || len(d.paths) > 0 {
+				if f := d.window.native.drag; f != nil {
+					f(DragEnded, d.x, d.y, nil)
+				}
+			}
+			d.paths = nil
 		}
-		if f := d.window.native.drag; f != nil {
-			f(DragEnded, d.x, d.y, nil)
-		}
-		d.paths = nil
 	}
 	return 0
 }

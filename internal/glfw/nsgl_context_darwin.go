@@ -183,10 +183,10 @@ func makeContextCurrentNSGL(window *Window) error {
 
 	if window != nil {
 		window.context.platform.object.Send(sel_makeCurrentContext)
-		_glfw.currentContext = window
+		setCurrentContext(window)
 	} else {
 		objc.ID(class_NSOpenGLContext).Send(sel_clearCurrentContext)
-		_glfw.currentContext = nil
+		setCurrentContext(nil)
 	}
 	return nil
 }
@@ -197,7 +197,7 @@ func swapBuffersNSGL(window *Window) error {
 
 	// HACK: Simulate vsync with usleep as NSGL swap interval does not apply to
 	// windows with a non-visible occlusion state.
-	if window.platform.occluded {
+	if window.platform.occluded.Load() {
 		var interval int32
 		window.context.platform.object.Send(sel_getValues_forParameter, unsafe.Pointer(&interval), uintptr(NSOpenGLCPSwapInterval))
 		if interval > 0 {

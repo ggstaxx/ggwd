@@ -151,7 +151,7 @@ func (w *Window) textInputRect() cocoa.NSRect {
 // cocoaDrag reports one phase of a file drag. The pasteboard is read when the
 // drag enters and the paths are kept for the moves that follow, which AppKit
 // sends continuously; the pasteboard cannot change during a drag session.
-func cocoaDrag(self, sender objc.ID, phase int) uintptr {
+func cocoaDrag(self, sender objc.ID, phase int) cocoa.NSUInteger {
 	w := getGoWindow(self)
 	if w == nil {
 		return 0
@@ -163,14 +163,14 @@ func cocoaDrag(self, sender objc.ID, phase int) uintptr {
 		w.native.dragPaths = cocoaDragPaths(sender)
 	}
 	paths := w.native.dragPaths
+	if len(paths) == 0 {
+		return 0
+	}
 	if f := w.native.drag; f != nil {
 		f(phase, p.X, r.Size.Height-p.Y, paths)
 	}
 	if phase == DragExited || phase == DragEnded {
 		w.native.dragPaths = nil
-	}
-	if len(paths) == 0 {
-		return 0
 	}
 	return 1 // NSDragOperationCopy
 }
@@ -243,6 +243,9 @@ func (w *Window) platformAccessibilityView() uintptr {
 	if parent == 0 {
 		parent = w.platform.view
 	}
+	if parent == 0 {
+		return 0
+	}
 	v := objc.ID(accessibilityClass()).Send(sel_alloc).Send(sel_init)
 	v.Send(sel_setFrame, cocoa.SendRect(parent, sel_bounds))
 	v.Send(sel_setAutoresizingMask, uint(2|16))
@@ -305,11 +308,13 @@ func (w *Window) markedString() string {
 // nativeReplacementOffsets converts an NSTextInputClient UTF-16 replacementRange
 // against (before + marked + after) into UTF-8 byte offsets relative to the caret.
 func nativeReplacementOffsets(before, marked, after string, replacement nsRange) (start, end int, replace bool) {
-	if replacement.Location >= uintptr(^uint(0)>>1) {
+	const maxPos = ^cocoa.NSUInteger(0) >> 1
+	if replacement.Location >= maxPos {
 		return 0, 0, false
 	}
 	prefix := utf16Length(before)
 	mark := utf16Length(marked)
+	total := prefix + mark + utf16Length(after)
 	offset := func(pos int) int {
 		if pos <= prefix {
 			return utf16ByteOffset(before, pos) - len(before)
@@ -319,8 +324,10 @@ func nativeReplacementOffsets(before, marked, after string, replacement nsRange)
 		}
 		return 0
 	}
-	start = offset(int(replacement.Location))
-	end = offset(int(replacement.Location + replacement.Length))
+	rStart := min(int(replacement.Location), total)
+	rLen := min(replacement.Length, cocoa.NSUInteger(total-rStart))
+	start = offset(rStart)
+	end = offset(rStart + int(rLen))
 	if end < start {
 		end = start
 	}
@@ -329,7 +336,7 @@ func nativeReplacementOffsets(before, marked, after string, replacement nsRange)
 
 func (w *Window) setNativeMarkedText(str objc.ID, selected, replacement nsRange) {
 	rawID := str
-	isAttributed := str != 0 && str.Send(sel_isKindOfClass, objc.ID(class_NSAttributedString)) != 0
+	isAttributed := str != 0 && byte(str.Send(sel_isKindOfClass, objc.ID(class_NSAttributedString))) != 0
 	if isAttributed {
 		rawID = str.Send(sel_string)
 	}
@@ -342,24 +349,33 @@ func (w *Window) setNativeMarkedText(str objc.ID, selected, replacement nsRange)
 	oldMarked := w.markedString()
 	wasComposing := w.native.composing
 
-	selStartUTF16 := int(selected.Location)
-	selEndUTF16 := int(selected.Location + selected.Length)
+	const maxPos = ^cocoa.NSUInteger(0) >> 1
+	selLoc := selected.Location
+	selLen := selected.Length
 	spliced := false
 	replStart, replEnd, hasRepl := 0, 0, false
 	var replacedText string
 
-	if replacement.Location < uintptr(^uint(0)>>1) {
+	if replacement.Location < maxPos {
 		prefix := utf16Length(before)
 		mark := utf16Length(oldMarked)
-		rStart := max(0, int(replacement.Location))
-		rEnd := max(rStart, int(replacement.Location+replacement.Length))
+		rStart := int(min(replacement.Location, cocoa.NSUInteger(prefix+mark+1)))
+		rEnd := rStart
+		if replacement.Length > 0 {
+			if replacement.Length >= maxPos || rStart > prefix+mark {
+				rEnd = prefix + mark + 1
+			} else {
+				rEnd = rStart + int(min(replacement.Length, cocoa.NSUInteger(prefix+mark+1-rStart)))
+			}
+		}
 		if mark > 0 && rStart >= prefix && rEnd <= prefix+mark {
 			relStart, relEnd := rStart-prefix, rEnd-prefix
 			if relStart > 0 || relEnd < mark {
 				units := utf16.Encode([]rune(oldMarked))
 				text = string(utf16.Decode(units[:relStart])) + text + string(utf16.Decode(units[relEnd:]))
-				selStartUTF16 += relStart
-				selEndUTF16 += relStart
+				if selLoc < maxPos {
+					selLoc += cocoa.NSUInteger(relStart)
+				}
 				spliced = true
 			}
 		} else {
@@ -397,8 +413,8 @@ func (w *Window) setNativeMarkedText(str objc.ID, selected, replacement nsRange)
 	}
 
 	markLen := utf16Length(text)
-	selStartUTF16 = min(max(selStartUTF16, 0), markLen)
-	selEndUTF16 = min(max(selEndUTF16, selStartUTF16), markLen)
+	selStartUTF16 := int(min(selLoc, cocoa.NSUInteger(markLen)))
+	selEndUTF16 := selStartUTF16 + int(min(selLen, cocoa.NSUInteger(markLen-selStartUTF16)))
 	w.native.selectionStart, w.native.selectionEnd = selStartUTF16, selEndUTF16
 	w.inputCompositionReplace(
 		text,
@@ -444,14 +460,16 @@ func (w *Window) insertNativeText(text string, replacement nsRange) {
 // textInRange is the part of the text around the caret the IME sees, the
 // context the field gave and the marked text between, that a UTF-16 range
 // covers, clamped to it, and the range it does cover.
-func (w *Window) textInRange(location, length int) (string, nsRange, bool) {
+func (w *Window) textInRange(location, length cocoa.NSUInteger) (string, nsRange, bool) {
 	marked := w.markedString()
 	units := utf16.Encode([]rune(w.native.before + marked + w.native.after))
-	if location < 0 || location > len(units) {
+	if location > cocoa.NSUInteger(len(units)) {
 		return "", nsRange{}, false
 	}
-	end := min(location+max(length, 0), len(units))
-	return string(utf16.Decode(units[location:end])), nsRange{Location: uintptr(location), Length: uintptr(end - location)}, true
+	loc := int(location)
+	rem := len(units) - loc
+	end := loc + int(min(length, cocoa.NSUInteger(rem)))
+	return string(utf16.Decode(units[loc:end])), nsRange{Location: cocoa.NSUInteger(loc), Length: cocoa.NSUInteger(end - loc)}, true
 }
 
 func (w *Window) platformMouseDownEvent() uintptr {

@@ -362,19 +362,17 @@ func (w *Window) Destroy() error {
 	w.native.getObject = nil
 	w.native.accessibilityChildren, w.native.accessibilityHitTest = nil, nil
 
-	// Detach w's context if it is current, so the window is not destroyed while current
-	if w == _glfw.currentContext {
+	// Detach w's context if it is current on this thread, so the window is not destroyed while current
+	if w == getCurrentContext() {
 		if err := (*Window)(nil).MakeContextCurrent(); err != nil {
 			return err
 		}
 	}
 
-	if err := w.platformDestroyWindow(); err != nil {
-		return err
-	}
+	destroyErr := w.platformDestroyWindow()
 	w.native = nativeWindowState{}
 
-	// Unlink window from global list (after platform destroy, matching C ordering).
+	// Always unlink window from global list so failed teardown does not leave a stale window entry.
 	for i, window := range _glfw.windows {
 		if window == w {
 			copy(_glfw.windows[i:], _glfw.windows[i+1:])
@@ -384,7 +382,7 @@ func (w *Window) Destroy() error {
 		}
 	}
 
-	return nil
+	return destroyErr
 }
 
 func (w *Window) ShouldClose() (bool, error) {
