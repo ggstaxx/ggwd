@@ -181,3 +181,62 @@ func TestTrackerReportsStandardLayout(t *testing.T) {
 		t.Errorf("no standard axis event in %v", evs)
 	}
 }
+
+func TestTrackerSlowAxisMovementDoesNotCreep(t *testing.T) {
+	tr := &gamepad.Tracker{}
+	defer poll(t, tr, []gamepad.VirtualGamepadState{})
+
+	poll(t, tr, []gamepad.VirtualGamepadState{
+		{ID: 0, SDLID: "id0", Axes: []float64{0}},
+	})
+
+	// Move in small increments below AxisThreshold per poll; accumulated movement must emit
+	// once the distance from the last reported value reaches AxisThreshold.
+	step := gamepad.AxisThreshold / 4
+	var sawAxis bool
+	for i := 1; i <= 8; i++ {
+		evs := poll(t, tr, []gamepad.VirtualGamepadState{
+			{ID: 0, SDLID: "id0", Axes: []float64{float64(i) * step}},
+		})
+		for _, ev := range evs {
+			if _, ok := ev.(gamepad.AxisEvent); ok {
+				sawAxis = true
+			}
+		}
+	}
+	if !sawAxis {
+		t.Fatal("slow axis movement across multiple polls never emitted an AxisEvent")
+	}
+}
+
+func TestTrackerDetectsSameIDSlotReplacement(t *testing.T) {
+	tr := &gamepad.Tracker{}
+	defer poll(t, tr, []gamepad.VirtualGamepadState{})
+
+	poll(t, tr, []gamepad.VirtualGamepadState{
+		{ID: 0, SDLID: "idA", Name: "Pad A", Buttons: []bool{true}},
+	})
+	// Disconnect and reconnect a different virtual gamepad at the same ID before next Tracker.Update.
+	if err := gamepad.Update(0, []gamepad.VirtualGamepadState{}); err != nil {
+		t.Fatal(err)
+	}
+	evs := poll(t, tr, []gamepad.VirtualGamepadState{
+		{ID: 0, SDLID: "idB", Name: "Pad B", Buttons: []bool{false}},
+	})
+	var sawDisconnect, sawConnect bool
+	for _, ev := range evs {
+		switch ev := ev.(type) {
+		case gamepad.DisconnectEvent:
+			if ev.ID == 0 {
+				sawDisconnect = true
+			}
+		case gamepad.ConnectEvent:
+			if ev.ID == 0 && ev.SDLID == "idB" {
+				sawConnect = true
+			}
+		}
+	}
+	if !sawDisconnect || !sawConnect {
+		t.Fatalf("slot replacement events = %#v, want DisconnectEvent + ConnectEvent(idB)", evs)
+	}
+}

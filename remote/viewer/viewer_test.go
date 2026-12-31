@@ -15,6 +15,9 @@
 package viewer_test
 
 import (
+	"bytes"
+	"encoding/binary"
+	"hash/crc32"
 	"reflect"
 	"testing"
 	"testing/fstest"
@@ -118,4 +121,26 @@ func TestSetTextInputResetCounterEdge(t *testing.T) {
 	// Zero window is a safe no-op.
 	viewer.SetTextInput(nil, &remote.TextInput{Ordered: true, ResetCounter: 1})
 	viewer.ResetWindow(nil)
+}
+
+func TestViewerValidatesCursorAndIconBomb(t *testing.T) {
+	// Nil and zero windows with out-of-range cursor enums must not panic.
+	viewer.SetCursor(nil, &remote.SetCursor{Shape: 255, Mode: 255})
+	viewer.SetCursor(&ggwd.Window{}, &remote.SetCursor{Shape: 255, Mode: 255})
+
+	// Build a minimal valid PNG header claiming 10000x10000 dimensions; SetIcon must reject
+	// it via DecodeConfig before attempting to allocate pixel memory.
+	var buf bytes.Buffer
+	buf.Write([]byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'})
+	var ihdr [17]byte
+	copy(ihdr[0:4], "IHDR")
+	binary.BigEndian.PutUint32(ihdr[4:8], 10000)
+	binary.BigEndian.PutUint32(ihdr[8:12], 10000)
+	ihdr[12] = 8 // bit depth
+	ihdr[13] = 6 // RGBA
+	_ = binary.Write(&buf, binary.BigEndian, uint32(13))
+	buf.Write(ihdr[:])
+	_ = binary.Write(&buf, binary.BigEndian, crc32.ChecksumIEEE(ihdr[:]))
+
+	viewer.SetIcon(&ggwd.Window{}, &remote.SetIcon{Icons: [][]byte{buf.Bytes()}})
 }

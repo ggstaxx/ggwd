@@ -2,8 +2,10 @@ package native_test
 
 import (
 	"errors"
+	"image"
 	"testing"
 
+	"github.com/ggstaxx/ggwd"
 	"github.com/ggstaxx/ggwd/native"
 )
 
@@ -26,5 +28,36 @@ func TestNilWindowWaylandPortalHelpers(t *testing.T) {
 	}
 	if native.ActivateWithToken(nil, "") {
 		t.Fatal("ActivateWithToken(nil, \"\") = true, want false")
+	}
+}
+
+func TestNilAndZeroWindowSafety(t *testing.T) {
+	for _, w := range []*ggwd.Window{nil, {}} {
+		if native.Handle(w) != 0 {
+			t.Errorf("Handle(%#v) != 0", w)
+		}
+		if native.WaylandSurface(w) != 0 {
+			t.Errorf("WaylandSurface(%#v) != 0", w)
+		}
+		if native.AccessibilityView(w) != 0 {
+			t.Errorf("AccessibilityView(%#v) != 0", w)
+		}
+		if native.ContentView(w) != 0 {
+			t.Errorf("ContentView(%#v) != 0", w)
+		}
+		if native.RenderView(w) != 0 {
+			t.Errorf("RenderView(%#v) != 0", w)
+		}
+		if native.HasNativeChildFocus(w) {
+			t.Errorf("HasNativeChildFocus(%#v) != false", w)
+		}
+		if native.MouseDownEvent(w) != 0 {
+			t.Errorf("MouseDownEvent(%#v) != 0", w)
+		}
+		native.SetPassThroughRects(w, []image.Rectangle{image.Rect(0, 0, 10, 10)})
+		native.FocusRenderView(w)
+		native.SetAccessibilityHandlers(w, nil, nil)
+		native.SetGetObjectHandler(w, nil)
+		native.CancelMousePress(w)
 	}
 }

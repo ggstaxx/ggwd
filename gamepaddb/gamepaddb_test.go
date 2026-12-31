@@ -218,3 +218,32 @@ func TestAddAndroidDefaultMappings(t *testing.T) {
 		}
 	}
 }
+
+type fakeState struct {
+	hat int
+}
+
+func (fakeState) IsAxisReady(int) bool { return false }
+func (fakeState) Axis(int) float64     { return 0 }
+func (fakeState) Button(int) bool      { return false }
+func (s fakeState) Hat(int) int        { return s.hat }
+
+func TestHalfAxisMappings(t *testing.T) {
+	const id = "00000000000000000000000000009455"
+	if err := gamepaddb.Update([]byte(id + ",JoyCon Half,+leftx:h0.2,-leftx:h0.8,\n")); err != nil {
+		t.Fatal(err)
+	}
+	m := gamepaddb.StandardAxisMapping(id, gamepaddb.StandardAxisLeftStickHorizontal)
+	if !m.IsMapped() {
+		t.Fatal("half-axis mapping should be marked mapped")
+	}
+	if got := m.AxisValue(fakeState{hat: 0}); got != 0 {
+		t.Errorf("centered half-axis = %v, want 0", got)
+	}
+	if got := m.AxisValue(fakeState{hat: gamepaddb.HatRight}); got != 1 {
+		t.Errorf("positive half-axis = %v, want 1", got)
+	}
+	if got := m.AxisValue(fakeState{hat: gamepaddb.HatLeft}); got != -1 {
+		t.Errorf("negative half-axis = %v, want -1", got)
+	}
+}

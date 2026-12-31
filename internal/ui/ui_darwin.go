@@ -127,52 +127,52 @@ func (u *UserInterface) initializePlatform() error {
 						id.Send(sel_origDelegate).Send(cmd, notification)
 					},
 				},
-			{
-				Cmd: sel_windowWillEnterFullScreen,
-				Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
-					b := u.backendForCocoaWindow(cocoa.NSNotification{ID: notification}.Object())
-					if b == nil {
-						return
-					}
-					if err := b.captureWindowPosToRestore(); err != nil {
-						u.setError(err)
-						return
-					}
-					pushResizableState(id, cocoa.NSNotification{ID: notification}.Object())
+				{
+					Cmd: sel_windowWillEnterFullScreen,
+					Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
+						b := u.backendForCocoaWindow(cocoa.NSNotification{ID: notification}.Object())
+						if b == nil {
+							return
+						}
+						if err := b.captureWindowPosToRestore(); err != nil {
+							u.setError(err)
+							return
+						}
+						pushResizableState(id, cocoa.NSNotification{ID: notification}.Object())
+					},
+				},
+				{
+					Cmd: sel_windowDidEnterFullScreen,
+					Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
+						popResizableState(id, cocoa.NSNotification{ID: notification}.Object())
+					},
+				},
+				{
+					Cmd: sel_windowWillExitFullScreen,
+					Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
+						pushResizableState(id, cocoa.NSNotification{ID: notification}.Object())
+						// Even a window has a size limitation, a window can be fullscreen by calling SetFullscreen(true).
+						// In this case, the window size limitation is disabled temporarily.
+						// When exiting from fullscreen, reset the window size limitation.
+						b := u.backendForCocoaWindow(cocoa.NSNotification{ID: notification}.Object())
+						if b == nil {
+							return
+						}
+						if err := b.updateWindowSizeLimits(); err != nil {
+							u.setError(err)
+							return
+						}
+					},
+				},
+				{
+					Cmd: sel_windowDidExitFullScreen,
+					Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
+						popResizableState(id, cocoa.NSNotification{ID: notification}.Object())
+						// Do not call setFrame here (#2295). setFrame here causes unexpected results.
+					},
 				},
 			},
-			{
-				Cmd: sel_windowDidEnterFullScreen,
-				Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
-					popResizableState(id, cocoa.NSNotification{ID: notification}.Object())
-				},
-			},
-			{
-				Cmd: sel_windowWillExitFullScreen,
-				Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
-					pushResizableState(id, cocoa.NSNotification{ID: notification}.Object())
-					// Even a window has a size limitation, a window can be fullscreen by calling SetFullscreen(true).
-					// In this case, the window size limitation is disabled temporarily.
-					// When exiting from fullscreen, reset the window size limitation.
-					b := u.backendForCocoaWindow(cocoa.NSNotification{ID: notification}.Object())
-					if b == nil {
-						return
-					}
-					if err := b.updateWindowSizeLimits(); err != nil {
-						u.setError(err)
-						return
-					}
-				},
-			},
-			{
-				Cmd: sel_windowDidExitFullScreen,
-				Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
-					popResizableState(id, cocoa.NSNotification{ID: notification}.Object())
-					// Do not call setFrame here (#2295). setFrame here causes unexpected results.
-				},
-			},
-		},
-	)
+		)
 		if err != nil {
 			ggwdWindowDelegateErr = err
 			return

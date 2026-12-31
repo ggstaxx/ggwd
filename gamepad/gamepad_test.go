@@ -136,3 +136,14 @@ func TestButtonsWithHats(t *testing.T) {
 		}
 	}
 }
+
+func TestWildcardDBNameFallsBackToDeviceName(t *testing.T) {
+	const sdlID = "00000000000000000000000000009399"
+	if err := gamepaddb.Update([]byte(sdlID + ",*,a:b0,\n")); err != nil {
+		t.Fatal(err)
+	}
+	g := gamepad.NewGamepadForTest(sdlID)
+	if got := g.Name(); got == "*" {
+		t.Fatalf("Gamepad.Name() = %q, want fallback instead of wildcard \"*\"", got)
+	}
+}

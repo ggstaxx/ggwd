@@ -362,3 +362,20 @@ func TestWaiterServesBetweenCalls(t *testing.T) {
 		t.Errorf("Call after the end = %v, want ErrThreadStopped", err)
 	}
 }
+
+func TestSetWaiterNilSafe(t *testing.T) {
+	th := thread.NewOSThread()
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_ = th.LoopAndStop(ctx)
+	}()
+
+	th.SetWaiter(nil)
+	if err := th.Call(func() {}); err != nil {
+		t.Fatalf("Call after SetWaiter(nil) = %v", err)
+	}
+	cancel()
+	<-ended
+}

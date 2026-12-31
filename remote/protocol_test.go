@@ -149,6 +149,19 @@ func TestDecodeRejects(t *testing.T) {
 	if _, err := Decode([]byte{200}); err == nil {
 		t.Error("an unknown type decoded")
 	}
+
+	// Negative batch offset/length and non-positive SharedMemory size must be rejected.
+	for _, m := range []Message{
+		&Batch{Seq: 1, Offset: -1, Length: 4},
+		&Batch{Seq: 1, Offset: 0, Length: -4},
+		&SharedMemory{Size: 0},
+		&SharedMemory{Size: -64},
+	} {
+		b := Encode(m)[4:]
+		if _, err := Decode(b); err == nil {
+			t.Errorf("%+v decoded without error, want rejection", m)
+		}
+	}
 	for _, v := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
 		if _, err := Decode(Encode(&TextInput{Width: v})[4:]); err == nil {
 			t.Errorf("a float of %v decoded", v)

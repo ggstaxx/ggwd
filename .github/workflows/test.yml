@@ -77,6 +77,12 @@ jobs:
           go test -shuffle=on -v -tags ggwd_remote ./remote/... ./internal/ui
           go test -shuffle=on -tags ggwd_remote ./...
 
+      - name: go test -race
+        if: runner.os != 'Windows'
+        run: |
+          go test -race -shuffle=on ./remote/... ./gamepad/... ./gamepaddb/... ./renderer/... ./native/... ./internal/thread/... ./internal/hook/... ./internal/file/... ./exp/textinput/...
+          go test -race -shuffle=on -tags ggwd_remote ./remote/... ./internal/ui
+
   cross-build:
     name: Cross build
     runs-on: ubuntu-latest

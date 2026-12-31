@@ -28,6 +28,7 @@ func TestConvertUTF16CountToByteCount(t *testing.T) {
 	}{
 		{"", 0, 0},
 		{"a", 0, 0},
+		{"a", -1, -1},
 		{"a", 1, 1},
 		{"a", 2, -1},
 		{"abc", 1, 1},
@@ -62,6 +63,7 @@ func TestConvertByteCountToUTF16Count(t *testing.T) {
 	}{
 		{"", 0, 0},
 		{"a", 0, 0},
+		{"a", -1, -1},
 		{"a", 1, 1},
 		{"a", 2, -1},
 		{"abc", 1, 1},
@@ -882,4 +884,21 @@ func TestCommitCarriesTheNextComposition(t *testing.T) {
 	if ev.CarriesQueue() {
 		t.Fatal("an empty queue is carried")
 	}
+}
+
+func TestEventsConcurrentSendAndDrainNoDeadlock(t *testing.T) {
+	var ev textinput.TextInputEvents
+	ev.Start()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 500 {
+			ev.Send(textinput.TextInputState{Text: "x"})
+		}
+	}()
+	for range 500 {
+		_ = ev.StartSessionCompositing()
+	}
+	ev.End()
+	<-done
 }

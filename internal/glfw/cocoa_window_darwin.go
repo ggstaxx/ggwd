@@ -1113,7 +1113,9 @@ func registerGLFWClasses() error {
 					return cocoaDrag(self, sender, DragEntered)
 				},
 			},
-			{Cmd: objc.RegisterName("draggingUpdated:"), Fn: func(self objc.ID, _ objc.SEL, sender objc.ID) cocoa.NSUInteger { return cocoaDrag(self, sender, DragMoved) }},
+			{Cmd: objc.RegisterName("draggingUpdated:"), Fn: func(self objc.ID, _ objc.SEL, sender objc.ID) cocoa.NSUInteger {
+				return cocoaDrag(self, sender, DragMoved)
+			}},
 			{Cmd: objc.RegisterName("draggingExited:"), Fn: func(self objc.ID, _ objc.SEL, sender objc.ID) { cocoaDrag(self, sender, DragExited) }},
 			{Cmd: objc.RegisterName("draggingEnded:"), Fn: func(self objc.ID, _ objc.SEL, sender objc.ID) { cocoaDrag(self, sender, DragEnded) }},
 			{
@@ -2158,7 +2160,7 @@ func (c *Cursor) platformCreateCursor(img *image.NRGBA, xhot, yhot int) error {
 		true,                         // hasAlpha
 		false,                        // isPlanar
 		nsCalibratedRGBColorSpace.ID, // colorSpaceName
-		uintptr(1<<1), // bitmapFormat: NSBitmapFormatAlphaNonpremultiplied = 1 << 1
+		uintptr(1<<1),                // bitmapFormat: NSBitmapFormatAlphaNonpremultiplied = 1 << 1
 		uintptr(w*4),                 // bytesPerRow
 		uintptr(32),                  // bitsPerPixel
 	)

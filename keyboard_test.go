@@ -66,3 +66,32 @@ func TestKeyboardSyncMods(t *testing.T) {
 		t.Errorf("Mods() after SyncMods = %+v; want %+v", got, want)
 	}
 }
+
+func TestKeyboardIsPressedGenericModifiers(t *testing.T) {
+	pairs := []struct {
+		generic ggwd.Key
+		left    ggwd.Key
+		right   ggwd.Key
+	}{
+		{ggwd.KeyShift, ggwd.KeyShiftLeft, ggwd.KeyShiftRight},
+		{ggwd.KeyControl, ggwd.KeyControlLeft, ggwd.KeyControlRight},
+		{ggwd.KeyAlt, ggwd.KeyAltLeft, ggwd.KeyAltRight},
+		{ggwd.KeyMeta, ggwd.KeyMetaLeft, ggwd.KeyMetaRight},
+	}
+	for _, p := range pairs {
+		var kb ggwd.Keyboard
+		kb.Set(p.left, true)
+		if !kb.IsPressed(p.generic) {
+			t.Errorf("IsPressed(%v) = false when %v pressed", p.generic, p.left)
+		}
+		kb.Set(p.left, false)
+		kb.Set(p.right, true)
+		if !kb.IsPressed(p.generic) {
+			t.Errorf("IsPressed(%v) = false when %v pressed", p.generic, p.right)
+		}
+		kb.Set(p.right, false)
+		if kb.IsPressed(p.generic) {
+			t.Errorf("IsPressed(%v) = true after both sides released", p.generic)
+		}
+	}
+}

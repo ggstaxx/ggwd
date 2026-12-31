@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 )
 
@@ -103,4 +104,18 @@ func TestConn(t *testing.T) {
 			t.Errorf("got %+v, want %+v", got, want)
 		}
 	}
+}
+
+func TestConnConcurrentCloseAndReceive(t *testing.T) {
+	a, b := pair(t)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		_, _ = a.Receive()
+	})
+	wg.Go(func() {
+		_ = a.Close()
+		_ = a.Close()
+	})
+	wg.Wait()
+	_ = b.Close()
 }

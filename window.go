@@ -148,7 +148,7 @@ func dip(v float64) int {
 
 // sizeLimit converts a size limit to the window system's, where a negative one is no limit.
 func sizeLimit(v float64) int {
-	if math.IsNaN(v) || v <= 0 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
 		return -1
 	}
 	n := dip(v)

@@ -249,3 +249,30 @@ func TestFSAbsPath(t *testing.T) {
 		t.Errorf("AbsPath(): got: %s, want: %s", got, want)
 	}
 }
+
+func TestVirtualFSGivenPathsAndSortedReadDir(t *testing.T) {
+	base, err := filepath.Abs("testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vfs, err := file.NewVirtualFS([]string{"testdata/foo.txt", "testdata/dir/foo.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPaths := []string{
+		filepath.Join(base, "dir", "foo.txt"),
+		filepath.Join(base, "foo.txt"),
+	}
+	if got := vfs.GivenPaths(); !slices.Equal(got, wantPaths) {
+		t.Errorf("GivenPaths() = %v, want %v", got, wantPaths)
+	}
+
+	// ReadDir must return entries sorted by filename per io/fs.ReadDirFS.
+	ents, err := fs.ReadDir(vfs, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ents) != 2 || ents[0].Name() != "dir" || ents[1].Name() != "foo.txt" {
+		t.Errorf("unsorted ReadDir entries: %v", ents)
+	}
+}

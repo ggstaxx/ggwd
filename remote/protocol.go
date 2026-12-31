@@ -1053,7 +1053,13 @@ func (m *SetCursor) encode(w *writer) { w.u32(m.WindowID); w.u8(m.Shape); w.u8(m
 func (m *SetCursor) decode(r *reader) { m.WindowID, m.Shape, m.Mode = r.u32(), r.u8(), r.u8() }
 
 func (m *SharedMemory) encode(w *writer) { w.u64(uint64(m.Size)); w.str(m.Name) }
-func (m *SharedMemory) decode(r *reader) { m.Size = int64(r.u64()); m.Name = r.str() }
+func (m *SharedMemory) decode(r *reader) {
+	m.Size = int64(r.u64())
+	m.Name = r.str()
+	if m.Size <= 0 && r.err == nil {
+		r.err = errors.New("invalid shared memory size")
+	}
+}
 
 func (m *Batch) encode(w *writer) {
 	w.u64(m.Seq)

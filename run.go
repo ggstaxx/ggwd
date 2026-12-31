@@ -164,7 +164,7 @@ func defaultX11InstanceName() string {
 		return "ggwd"
 	}
 	base := filepath.Base(os.Args[0])
-	if name := strings.TrimSuffix(base, filepath.Ext(base)); name != "" {
+	if name := strings.TrimSuffix(base, filepath.Ext(base)); name != "" && strings.Trim(name, ".") != "" {
 		return name
 	}
 	return "ggwd"
