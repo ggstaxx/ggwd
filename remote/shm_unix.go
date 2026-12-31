@@ -37,6 +37,7 @@ func NewSharedMemory(size int) (*SharedMemory, []byte, error) {
 		_ = f.Close()
 		return nil, nil, err
 	}
+	sealSharedMemory(f)
 	b, err := syscall.Mmap(int(f.Fd()), 0, size, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_SHARED)
 	if err != nil {
 		_ = f.Close()
@@ -51,12 +52,16 @@ func (m *SharedMemory) Map() ([]byte, error) {
 	if m.File == nil {
 		return nil, errors.New("remote: shared memory without its file")
 	}
-	if m.Size <= 0 || m.Size > 1<<40 {
+	const maxSharedMemorySize = 1 << 32 // 4 GiB cap
+	if m.Size <= 0 || m.Size > maxSharedMemorySize || int64(int(m.Size)) != m.Size {
 		return nil, errors.New("remote: shared memory of an invalid size")
 	}
 	fi, err := m.File.Stat()
 	if err != nil {
 		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errors.New("remote: shared memory file is not a regular file")
 	}
 	if fi.Size() < m.Size {
 		return nil, errors.New("remote: the shared memory's file is smaller than it says")

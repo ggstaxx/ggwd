@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -69,6 +70,9 @@ func (m *SharedMemory) Map() ([]byte, error) {
 	defer m.Close()
 	if m.Size <= 0 || m.Size > 1<<40 || int64(int(m.Size)) != m.Size {
 		return nil, errors.New("remote: shared memory of an invalid size")
+	}
+	if !strings.HasPrefix(m.Name, `Local\ggwd-remote-`) {
+		return nil, errors.New("remote: shared memory of an invalid name")
 	}
 	n, err := windows.UTF16PtrFromString(m.Name)
 	if err != nil {

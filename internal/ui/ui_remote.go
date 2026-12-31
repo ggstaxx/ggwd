@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"image"
 	"io/fs"
+	"math"
 	"os"
 	"slices"
 	"sync"
@@ -50,11 +51,10 @@ func newRemoteUI(u *UserInterface) remoteBackend {
 		return nil
 	}
 	r := &remoteUI{
-		u:      u,
-		path:   path,
-		wake:   make(chan struct{}, 1),
-		pixels: make(chan *remote.Pixels, 1),
-		wins:   map[uint32]*remoteWindow{},
+		u:    u,
+		path: path,
+		wake: make(chan struct{}, 1),
+		wins: map[uint32]*remoteWindow{},
 	}
 	r.cond = sync.NewCond(&r.mu)
 	r.defaultMonitor = &Monitor{virtual: remoteMonitorSnapshot{}}
@@ -109,18 +109,25 @@ type remoteUI struct {
 	menuSelected        []int
 
 	// busy is which of the shared memory's two slots hold a batch the viewer has not acked yet,
-	// and busyInput the input the frame in each answers. See frameReady for when there may be
-	// two.
+	// busySeq is the batch Seq occupying each slot, and busyInput is the input the frame answers.
+	// See frameReady for when there may be two.
 	busy      [2]bool
+	busySeq   [2]uint64
 	busyInput [2]uint64
 
-	// pixels carries the viewer's answer to a read of pixels.
-	pixels chan *remote.Pixels
+	// pixelsWait holds in-flight ReadPixels requests keyed by Batch.Seq.
+	pixelsM      sync.Mutex
+	pixelsClosed bool
+	pixelsWait   map[uint64]chan *remote.Pixels
 
 	// clipboard holds the clipboard requests waiting for the viewer's answer, by Seq.
-	clipboardM    sync.Mutex
-	clipboardSeq  uint64
-	clipboardWait map[uint64]chan *remote.ClipboardText
+	clipboardM      sync.Mutex
+	clipboardClosed bool
+	clipboardSeq    uint64
+	clipboardWait   map[uint64]chan *remote.ClipboardText
+
+	// readDone is closed when the background r.read() goroutine exits.
+	readDone chan struct{}
 
 	// lastInput is the Seq of the last input queued for the app.
 	lastInput atomic.Uint64
@@ -141,12 +148,18 @@ func (r *remoteUI) runApp(app App, options *RunOptions) error {
 		return errors.New("ggwd: remote windows require a renderer")
 	}
 	u := r.u
+	defer u.setRemoteBackend(nil)
 	c, err := remote.Dial(r.path)
 	if err != nil {
 		return fmt.Errorf("ggwd: no remote viewer at %s (%s): %w", r.path, remote.EnvSocket, err)
 	}
 	r.conn = c
-	defer c.Close()
+	defer func() {
+		_ = c.Close()
+		if r.readDone != nil {
+			<-r.readDone
+		}
+	}()
 
 	m, err := c.Receive()
 	if err != nil {
@@ -196,6 +209,7 @@ func (r *remoteUI) runApp(app App, options *RunOptions) error {
 	r.connReady = true
 	r.mu.Unlock()
 	colormode.SetOverride(r.colorMode)
+	defer colormode.SetOverride(nil)
 	defer r.releaseSharedMemory()
 
 	u.startApp(app, options)
@@ -258,7 +272,11 @@ func (r *remoteUI) loop(app App) (err error) {
 		}
 		u.setTerminated()
 	}()
-	go r.read()
+	r.readDone = make(chan struct{})
+	go func() {
+		defer close(r.readDone)
+		r.read()
+	}()
 
 	if err := app.HandleEvent(StartEvent{}); err != nil {
 		return err
@@ -317,16 +335,12 @@ func (r *remoteUI) loop(app App) (err error) {
 			}
 			return RegularTermination
 		}
+		bgPending := false
 		if u.backgroundFrame.Load() {
 			if err := u.runBackgroundFrame(); err != nil {
 				return err
 			}
-			// What it drew goes to the viewer as a batch of its own unless a frame follows.
-			if !r.frameReady() {
-				if _, err := r.u.renderer.Submit(false); err != nil {
-					return err
-				}
-			}
+			bgPending = true
 		}
 		if err := r.handleMinimizedWindows(); err != nil {
 			return err
@@ -335,10 +349,17 @@ func (r *remoteUI) loop(app App) (err error) {
 			if err := r.frame(input); err != nil {
 				return err
 			}
-		} else if !r.anyDrawableFrameWanted() && input > r.reported {
-			r.reported = input
-			if err := r.send(&remote.Idle{InputSeq: input}); err != nil {
-				return err
+		} else {
+			if bgPending {
+				if _, err := r.u.renderer.Submit(false); err != nil {
+					return err
+				}
+			}
+			if !r.anyDrawableFrameWanted() && input > r.reported {
+				r.reported = input
+				if err := r.send(&remote.Idle{InputSeq: input}); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -373,6 +394,7 @@ func (r *remoteUI) finishTermination() {
 	r.mu.Unlock()
 
 	for _, w := range toDispose {
+		w.closed.Store(true)
 		if w.surface != nil {
 			_ = w.surface.ReleaseSync()
 			w.surface = nil
@@ -395,12 +417,6 @@ func (r *remoteUI) hasOpenWindows() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.wins) > 0
-}
-
-func (r *remoteUI) windowByID(id uint32) *remoteWindow {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.wins[id]
 }
 
 func (r *remoteUI) eventsPending() bool {
@@ -638,8 +654,11 @@ func (r *remoteUI) frameReady() bool {
 // release frees the slot of batch seq, which the viewer is done with.
 func (r *remoteUI) release(seq uint64) {
 	r.mu.Lock()
-	r.busy[seq%2] = false
-	r.cond.Broadcast()
+	slot := seq % 2
+	if r.busy[slot] && r.busySeq[slot] == seq {
+		r.busy[slot] = false
+		r.cond.Broadcast()
+	}
 	r.mu.Unlock()
 }
 
@@ -752,7 +771,18 @@ func (r *remoteUI) read() {
 		case *remote.SystemColorMode:
 			r.applySystemColorMode(m, true)
 		case *remote.Input:
-			if w := r.windowByID(m.WindowID); w != nil && !w.closed.Load() {
+			r.mu.Lock()
+			w := r.wins[m.WindowID]
+			var deliver bool
+			if w != nil && !w.closed.Load() {
+				if !w.committed {
+					w.pendingInputs = append(w.pendingInputs, m)
+				} else {
+					deliver = true
+				}
+			}
+			r.mu.Unlock()
+			if deliver {
 				w.noteRemoteInput(m)
 				if ev := inputEvent(w, m); ev != nil {
 					u.pushEvent(ev)
@@ -762,14 +792,30 @@ func (r *remoteUI) read() {
 			// still gets answered by Idle or the next Batch rather than stalling the viewer.
 			r.lastInput.Store(m.Seq)
 		case *remote.Close:
-			if w := r.windowByID(m.WindowID); w != nil && !w.closed.Load() {
+			r.mu.Lock()
+			w := r.wins[m.WindowID]
+			var deliver bool
+			if w != nil && !w.closed.Load() {
+				if !w.committed {
+					w.pendingClose = true
+				} else {
+					deliver = true
+				}
+			}
+			r.mu.Unlock()
+			if deliver {
 				u.pushEvent(CloseEvent{Window: w})
 			}
 		case *remote.Ack:
 			r.release(m.Seq)
 		case *remote.Pixels:
 			r.release(m.Seq)
-			r.pixels <- m
+			r.pixelsM.Lock()
+			if ch := r.pixelsWait[m.Seq]; ch != nil {
+				ch <- m
+				delete(r.pixelsWait, m.Seq)
+			}
+			r.pixelsM.Unlock()
 		case *remote.ClipboardText:
 			r.clipboardM.Lock()
 			if ch := r.clipboardWait[m.Seq]; ch != nil {
@@ -812,11 +858,15 @@ func (r *remoteUI) lost() {
 	if !first {
 		return
 	}
-	select {
-	case r.pixels <- &remote.Pixels{Err: remote.ErrViewerGone.Error()}:
-	default:
+	r.pixelsM.Lock()
+	r.pixelsClosed = true
+	for seq, ch := range r.pixelsWait {
+		close(ch)
+		delete(r.pixelsWait, seq)
 	}
+	r.pixelsM.Unlock()
 	r.clipboardM.Lock()
+	r.clipboardClosed = true
 	for seq, ch := range r.clipboardWait {
 		close(ch)
 		delete(r.clipboardWait, seq)
@@ -869,13 +919,26 @@ func (r *remoteUI) applySystemColorMode(m *remote.SystemColorMode, emitEvent boo
 
 // configure takes one viewer window as it is now, and tells the app what changed.
 func (r *remoteUI) configure(c *remote.Config) {
-	u := r.u
 	r.mu.Lock()
 	w := r.wins[c.WindowID]
 	if w == nil || w.closed.Load() {
 		r.mu.Unlock()
 		return
 	}
+	if !w.committed {
+		cfgCopy := *c
+		w.pendingCfg = &cfgCopy
+		r.mu.Unlock()
+		return
+	}
+	r.applyConfigLocked(w, c)
+	r.mu.Unlock()
+}
+
+// applyConfigLocked updates w.cfg, queues change events, and marks w as needing a frame while r.mu
+// is held so loop.frame() cannot consume an earlier frame request before requestFrame() runs.
+func (r *remoteUI) applyConfigLocked(w *remoteWindow, c *remote.Config) {
+	u := r.u
 	old, had := w.cfg, w.haveCfg
 	w.cfg, w.haveCfg = *c, true
 	if c.PixelWidth > 0 && c.PixelHeight > 0 {
@@ -884,8 +947,6 @@ func (r *remoteUI) configure(c *remote.Config) {
 	if !r.haveColorMode && c.ColorMode != 0 {
 		r.colorModeVal = colormode.ColorMode(c.ColorMode)
 	}
-	r.mu.Unlock()
-
 	if !had || old.Width != c.Width || old.Height != c.Height || old.Scale != c.Scale ||
 		old.PixelWidth != c.PixelWidth || old.PixelHeight != c.PixelHeight {
 		u.pushEvent(ResizeEvent{Window: w, Width: c.Width, Height: c.Height, Scale: c.Scale})
@@ -914,7 +975,7 @@ type remoteTransport struct{ r *remoteUI }
 
 func (t remoteTransport) Send(batch []byte, present bool) error {
 	r := t.r
-	if err := r.ship(batch, present, nil); err != nil {
+	if _, err := r.ship(batch, present, nil, nil); err != nil {
 		return err
 	}
 	if present {
@@ -926,10 +987,20 @@ func (t remoteTransport) Send(batch []byte, present bool) error {
 
 func (t remoteTransport) ReadPixels(batch []byte, id uint32, regions []image.Rectangle, dsts [][]byte) error {
 	r := t.r
-	if err := r.ship(batch, false, &remote.ReadRequest{Image: id, Regions: regions}); err != nil {
+	ch := make(chan *remote.Pixels, 1)
+	seq, err := r.ship(batch, false, &remote.ReadRequest{Image: id, Regions: regions}, ch)
+	if err != nil {
 		return err
 	}
-	p := <-r.pixels
+	defer func() {
+		r.pixelsM.Lock()
+		delete(r.pixelsWait, seq)
+		r.pixelsM.Unlock()
+	}()
+	p, ok := <-ch
+	if !ok {
+		return remote.ErrViewerGone
+	}
 	if p.Err != "" {
 		return fmt.Errorf("ggwd: the remote viewer read no pixels: %s", p.Err)
 	}
@@ -947,10 +1018,10 @@ func (t remoteTransport) ReadPixels(batch []byte, id uint32, regions []image.Rec
 
 // ship puts batch in its slot of the shared memory once the viewer is done with the batch there
 // before, and tells the viewer. Batch n goes to slot n%2. It runs on the render thread.
-func (r *remoteUI) ship(batch []byte, present bool, read *remote.ReadRequest) error {
+func (r *remoteUI) ship(batch []byte, present bool, read *remote.ReadRequest, pixelsCh chan *remote.Pixels) (uint64, error) {
 	seq := r.seq + 1
 	slot := seq % 2
-	grow := len(batch) > len(r.shmBytes)/2
+	grow := len(r.shmBytes) == 0 || len(batch) > len(r.shmBytes)/2
 
 	r.mu.Lock()
 	// A larger file replaces the one the viewer may still read: it waits for both slots.
@@ -959,35 +1030,73 @@ func (r *remoteUI) ship(batch []byte, present bool, read *remote.ReadRequest) er
 	}
 	if r.gone {
 		r.mu.Unlock()
-		return remote.ErrViewerGone
+		return 0, remote.ErrViewerGone
 	}
 	inputSeq := r.input.Load()
-	r.busy[slot], r.busyInput[slot] = true, inputSeq
+	r.busy[slot], r.busySeq[slot], r.busyInput[slot] = true, seq, inputSeq
 	r.mu.Unlock()
 
-	if grow {
-		r.releaseSharedMemory()
-		shm, b, err := remote.NewSharedMemory(2 * max(2*len(batch), 4<<20))
-		if err != nil {
-			return err
+	releaseSlot := func() {
+		r.mu.Lock()
+		if r.busy[slot] && r.busySeq[slot] == seq {
+			r.busy[slot] = false
+			r.cond.Broadcast()
 		}
+		r.mu.Unlock()
+	}
+
+	if grow {
+		half := max(len(batch), 2<<20)
+		if half > math.MaxInt/4 {
+			releaseSlot()
+			return 0, errors.New("ggwd: batch exceeds maximum shared memory size")
+		}
+		shm, b, err := remote.NewSharedMemory(4 * half)
+		if err != nil {
+			releaseSlot()
+			return 0, err
+		}
+		r.releaseSharedMemory()
 		r.shm, r.shmBytes = shm, b
 		if err := r.send(shm); err != nil {
-			return err
+			releaseSlot()
+			return 0, err
 		}
+	}
+	if pixelsCh != nil {
+		r.pixelsM.Lock()
+		if r.pixelsClosed {
+			r.pixelsM.Unlock()
+			releaseSlot()
+			return 0, remote.ErrViewerGone
+		}
+		if r.pixelsWait == nil {
+			r.pixelsWait = map[uint64]chan *remote.Pixels{}
+		}
+		r.pixelsWait[seq] = pixelsCh
+		r.pixelsM.Unlock()
 	}
 	size := len(r.shmBytes) / 2
 	offset := int(slot) * size
 	copy(r.shmBytes[offset:offset+size], batch)
 	r.seq = seq
-	return r.send(&remote.Batch{
+	if err := r.send(&remote.Batch{
 		Seq:      seq,
 		InputSeq: inputSeq,
 		Present:  present,
 		Offset:   int64(offset),
 		Length:   int64(len(batch)),
 		Read:     read,
-	})
+	}); err != nil {
+		if pixelsCh != nil {
+			r.pixelsM.Lock()
+			delete(r.pixelsWait, seq)
+			r.pixelsM.Unlock()
+		}
+		releaseSlot()
+		return 0, err
+	}
+	return seq, nil
 }
 
 func (r *remoteUI) allocWindowIDLocked() uint32 {
@@ -1023,7 +1132,7 @@ func (r *remoteUI) newWindow(o *WindowOptions, handle any) (AppWindow, error) {
 	var surf renderer.Surface
 	var err error
 	if callErr := u.mainThread.Call(func() {
-		surf, err = u.renderer.NewSurface(renderer.Target{Platform: renderer.PlatformRemote, RemoteID: id}, false)
+		surf, err = u.renderer.NewSurface(renderer.Target{Platform: renderer.PlatformRemote, RemoteID: id}, o.Transparent)
 	}); callErr != nil {
 		return nil, callErr
 	}
@@ -1106,6 +1215,15 @@ func (r *remoteUI) newWindow(o *WindowOptions, handle any) (AppWindow, error) {
 	w.committed = true
 	r.hadWindow = true
 	lostDuringOpen := r.gone
+	pendingCfg := w.pendingCfg
+	w.pendingCfg = nil
+	pendingInputs := w.pendingInputs
+	w.pendingInputs = nil
+	pendingClose := w.pendingClose
+	w.pendingClose = false
+	if !lostDuringOpen && !w.closed.Load() && pendingCfg != nil {
+		r.applyConfigLocked(w, pendingCfg)
+	}
 	r.mu.Unlock()
 	if lostDuringOpen {
 		if w.closed.CompareAndSwap(false, true) {
@@ -1113,6 +1231,18 @@ func (r *remoteUI) newWindow(o *WindowOptions, handle any) (AppWindow, error) {
 		}
 		r.wakeLoop()
 		return w, nil
+	}
+	if pendingCfg != nil || len(pendingInputs) > 0 || pendingClose {
+		for _, in := range pendingInputs {
+			w.noteRemoteInput(in)
+			if ev := inputEvent(w, in); ev != nil {
+				u.pushEvent(ev)
+			}
+		}
+		if pendingClose {
+			u.pushEvent(CloseEvent{Window: w})
+		}
+		r.wakeLoop()
 	}
 	if firstOpen {
 		// OpenWindow already succeeded, so return (w, nil) even if flushing deferred app
@@ -1410,6 +1540,10 @@ func (r *remoteUI) clipboardText() (string, error) {
 	}
 	ch := make(chan *remote.ClipboardText, 1)
 	r.clipboardM.Lock()
+	if r.clipboardClosed {
+		r.clipboardM.Unlock()
+		return "", remote.ErrViewerGone
+	}
 	r.clipboardSeq++
 	seq := r.clipboardSeq
 	if r.clipboardWait == nil {

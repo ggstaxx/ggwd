@@ -18,6 +18,7 @@ package remote
 
 import (
 	"os"
+	"runtime"
 
 	"golang.org/x/sys/unix"
 )
@@ -25,9 +26,20 @@ import (
 // anonymousFile returns a memfd: memory with a file descriptor and no name in any file system, so
 // that a small or noexec /tmp does not matter.
 func anonymousFile() (*os.File, error) {
-	fd, err := unix.MemfdCreate("ggwd-remote", unix.MFD_CLOEXEC)
+	fd, err := unix.MemfdCreate("ggwd-remote", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
 	if err != nil {
-		return anonymousTempFile()
+		fd, err = unix.MemfdCreate("ggwd-remote", unix.MFD_CLOEXEC)
+		if err != nil {
+			return anonymousTempFile()
+		}
 	}
 	return os.NewFile(uintptr(fd), "ggwd-remote"), nil
+}
+
+// sealSharedMemory prevents the memfd from being shrunk or grown after sizing, protecting readers
+// from SIGBUS due to truncation. Failures are ignored on kernels or fallback temp files without
+// sealing support.
+func sealSharedMemory(f *os.File) {
+	_, _ = unix.FcntlInt(f.Fd(), unix.F_ADD_SEALS, unix.F_SEAL_SHRINK|unix.F_SEAL_GROW|unix.F_SEAL_SEAL)
+	runtime.KeepAlive(f)
 }

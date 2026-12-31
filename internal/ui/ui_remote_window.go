@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"image"
 	"image/png"
+	"math"
 	"sync"
 	"sync/atomic"
 
@@ -44,18 +45,23 @@ type remoteWindow struct {
 
 	// Guarded by r.mu.
 	committed     bool
+	pendingCfg    *remote.Config
+	pendingInputs []*remote.Input
+	pendingClose  bool
 	cfg           remote.Config
 	haveCfg       bool
 	minimizedSent bool
 
 	// mu guards mutable window options and cursor/text-input state mirrored to the viewer.
-	mu           sync.Mutex
-	cursor       CursorShape
-	mode         CursorMode
-	options      remote.OpenWindow
-	textInput    remote.TextInput
-	contextDirty bool
-	imeUserSeq   atomic.Uint64
+	// Never hold mu across w.r.send(...) so socket backpressure cannot block r.read().
+	mu            sync.Mutex
+	cursor        CursorShape
+	mode          CursorMode
+	options       remote.OpenWindow
+	textInput     remote.TextInput
+	textInputSent bool
+	contextDirty  atomic.Bool
+	imeUserSeq    atomic.Uint64
 }
 
 var _ AppWindow = (*remoteWindow)(nil)
@@ -102,27 +108,30 @@ func (w *remoteWindow) RequestFrame() {
 
 func (w *remoteWindow) SetTitle(title string) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closed.Load() || w.options.Title == title {
+		w.mu.Unlock()
 		return
 	}
 	w.options.Title = title
+	w.mu.Unlock()
 	_ = w.r.send(&remote.SetTitle{WindowID: w.id, Title: title})
 }
 
 // setOptions sends UpdateWindow to the viewer after f changed the window's mutable options.
 func (w *remoteWindow) setOptions(f func(o *remote.OpenWindow)) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closed.Load() {
+		w.mu.Unlock()
 		return
 	}
 	o := w.options
 	f(&o)
 	if o == w.options {
+		w.mu.Unlock()
 		return
 	}
 	w.options = o
+	w.mu.Unlock()
 	_ = w.r.send(&remote.UpdateWindow{WindowID: w.id, Options: o})
 }
 
@@ -186,11 +195,12 @@ func (w *remoteWindow) RequestAttention()    { w.sendRequest(remote.RequestAtten
 
 func (w *remoteWindow) SetVisible(visible bool) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closed.Load() {
+		w.mu.Unlock()
 		return
 	}
 	w.options.Hidden = !visible
+	w.mu.Unlock()
 	req := uint8(remote.RequestHide)
 	if visible {
 		req = remote.RequestShow
@@ -251,17 +261,20 @@ func (w *remoteWindow) SetIcon(iconImages []image.Image) {
 // setTextInput tells the viewer the window's text input state after f changed it, if it did.
 func (w *remoteWindow) setTextInput(f func(t *remote.TextInput)) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closed.Load() {
+		w.mu.Unlock()
 		return
 	}
 	t := w.textInput
 	f(&t)
 	t.WindowID = w.id
-	if t == w.textInput {
+	if w.textInputSent && t == w.textInput {
+		w.mu.Unlock()
 		return
 	}
 	w.textInput = t
+	w.textInputSent = true
+	w.mu.Unlock()
 	_ = w.r.send(&t)
 }
 
@@ -271,9 +284,7 @@ func (w *remoteWindow) noteRemoteInput(in *remote.Input) {
 	// even when it equals the last one sent.
 	if (in.Kind == remote.InputText && (in.Text != "" || in.HasReplacement)) ||
 		(in.Kind == remote.InputComposition && in.HasReplacement) {
-		w.mu.Lock()
-		w.contextDirty = true
-		w.mu.Unlock()
+		w.contextDirty.Store(true)
 	}
 	if in.IMESeq == 0 {
 		return
@@ -293,7 +304,7 @@ func (w *remoteWindow) SetTextInputEnabled(enabled bool) {
 }
 
 func (w *remoteWindow) SetTextInputOrdered(ordered bool) {
-	if w.r.protoVersion < remote.Version {
+	if w.r.protoVersion < remote.VersionOrderedIME {
 		return
 	}
 	w.setTextInput(func(t *remote.TextInput) { t.Ordered = ordered })
@@ -303,20 +314,21 @@ func (w *remoteWindow) ResetTextInput(upToSeq uint64) {
 	if upToSeq != 0 && w.imeUserSeq.Load() > upToSeq {
 		return
 	}
-	if w.r.protoVersion < remote.Version {
+	if w.r.protoVersion < remote.VersionOrderedIME {
 		// Older v7 viewers have no explicit ResetCounter; toggle Enabled false -> true.
 		w.mu.Lock()
-		defer w.mu.Unlock()
 		if w.closed.Load() || !w.textInput.Enabled {
+			w.mu.Unlock()
 			return
 		}
 		off := w.textInput
 		off.WindowID = w.id
 		off.Enabled = false
-		_ = w.r.send(&off)
 		on := w.textInput
 		on.WindowID = w.id
 		on.Enabled = true
+		w.mu.Unlock()
+		_ = w.r.send(&off)
 		_ = w.r.send(&on)
 		return
 	}
@@ -328,11 +340,12 @@ func (w *remoteWindow) ResetTextInput(upToSeq uint64) {
 
 func (w *remoteWindow) SetTextInputContext(before, after string) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closed.Load() {
+		w.mu.Unlock()
 		return
 	}
-	if !w.contextDirty && w.textInput.Before == before && w.textInput.After == after && !w.textInput.HasContextSeq {
+	if !w.contextDirty.Load() && w.textInputSent && w.textInput.Before == before && w.textInput.After == after && !w.textInput.HasContextSeq {
+		w.mu.Unlock()
 		return
 	}
 	t := w.textInput
@@ -341,12 +354,14 @@ func (w *remoteWindow) SetTextInputContext(before, after string) {
 	t.HasContextSeq = false
 	t.ContextSeq = 0
 	w.textInput = t
-	w.contextDirty = false
+	w.textInputSent = true
+	w.contextDirty.Store(false)
+	w.mu.Unlock()
 	_ = w.r.send(&t)
 }
 
 func (w *remoteWindow) SetTextInputContextAt(before, after string, seq uint64) {
-	if w.r.protoVersion < remote.Version {
+	if w.r.protoVersion < remote.VersionOrderedIME {
 		w.SetTextInputContext(before, after)
 		return
 	}
@@ -354,11 +369,12 @@ func (w *remoteWindow) SetTextInputContextAt(before, after string, seq uint64) {
 		return
 	}
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closed.Load() {
+		w.mu.Unlock()
 		return
 	}
-	if !w.contextDirty && w.textInput.Before == before && w.textInput.After == after {
+	if !w.contextDirty.Load() && w.textInputSent && w.textInput.Before == before && w.textInput.After == after && w.textInput.HasContextSeq && w.textInput.ContextSeq == seq {
+		w.mu.Unlock()
 		return
 	}
 	t := w.textInput
@@ -367,11 +383,20 @@ func (w *remoteWindow) SetTextInputContextAt(before, after string, seq uint64) {
 	t.HasContextSeq = true
 	t.ContextSeq = seq
 	w.textInput = t
-	w.contextDirty = false
+	w.textInputSent = true
+	w.contextDirty.Store(false)
+	w.mu.Unlock()
 	_ = w.r.send(&t)
 }
 
 func (w *remoteWindow) SetTextInputRect(x, y, width, height float64) {
+	sanitize := func(v float64) float64 {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0
+		}
+		return v
+	}
+	x, y, width, height = sanitize(x), sanitize(y), sanitize(width), sanitize(height)
 	w.setTextInput(func(t *remote.TextInput) { t.X, t.Y, t.Width, t.Height = x, y, width, height })
 }
 
@@ -459,12 +484,13 @@ func (w *remoteWindow) CursorShape() CursorShape {
 
 func (w *remoteWindow) SetCursorShape(shape CursorShape) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closed.Load() || w.cursor == shape {
+		w.mu.Unlock()
 		return
 	}
 	w.cursor = shape
 	msg := &remote.SetCursor{WindowID: w.id, Shape: uint8(w.cursor), Mode: uint8(w.mode)}
+	w.mu.Unlock()
 	_ = w.r.send(msg)
 }
 
@@ -476,12 +502,13 @@ func (w *remoteWindow) CursorMode() CursorMode {
 
 func (w *remoteWindow) SetCursorMode(mode CursorMode) {
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if w.closed.Load() || w.mode == mode {
+		w.mu.Unlock()
 		return
 	}
 	w.mode = mode
 	msg := &remote.SetCursor{WindowID: w.id, Shape: uint8(w.cursor), Mode: uint8(w.mode)}
+	w.mu.Unlock()
 	_ = w.r.send(msg)
 }
 

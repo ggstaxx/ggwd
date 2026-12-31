@@ -103,11 +103,14 @@ func AppEvent(ev ggwd.Event) (remote.AppEvent, bool) {
 	return remote.AppEvent{}, false
 }
 
-// Paths returns the real paths of the files at the root of a drag's or a drop's file system:
+// Paths returns the real paths of the files of a drag's or a drop's file system:
 // what the app, on the same machine, opens them by.
 func Paths(files fs.FS) []string {
 	if files == nil {
 		return nil
+	}
+	if gp, ok := files.(interface{ GivenPaths() []string }); ok {
+		return gp.GivenPaths()
 	}
 	entries, err := fs.ReadDir(files, ".")
 	if err != nil {
@@ -232,15 +235,27 @@ func Config(w *ggwd.Window, width, height, scale float64, focused bool) remote.C
 
 // SetCursor applies the app's cursor to w.
 func SetCursor(w *ggwd.Window, c *remote.SetCursor) {
-	w.SetCursorShape(ggwd.CursorShape(c.Shape))
-	w.SetCursorMode(ggwd.CursorMode(c.Mode))
+	if w == nil || c == nil {
+		return
+	}
+	if c.Shape <= uint8(ggwd.CursorShapeNotAllowed) {
+		w.SetCursorShape(ggwd.CursorShape(c.Shape))
+	}
+	if c.Mode <= uint8(ggwd.CursorModeCaptured) {
+		w.SetCursorMode(ggwd.CursorMode(c.Mode))
+	}
+}
+
+type resetCounterEntry struct {
+	counter uint64
+	cleanup runtime.Cleanup
 }
 
 var (
 	viewerResetMu sync.Mutex
 	// viewerResetCounters is the last ResetCounter applied to each window. It is keyed weakly,
 	// and an entry goes away with its window, so closed windows do not accumulate here.
-	viewerResetCounters = map[weak.Pointer[ggwd.Window]]uint64{}
+	viewerResetCounters = map[weak.Pointer[ggwd.Window]]resetCounterEntry{}
 )
 
 func claimResetCounter(w *ggwd.Window, counter uint64) bool {
@@ -251,19 +266,24 @@ func claimResetCounter(w *ggwd.Window, counter uint64) bool {
 	viewerResetMu.Lock()
 	defer viewerResetMu.Unlock()
 	prev, ok := viewerResetCounters[key]
-	if ok && counter <= prev {
+	if ok && counter <= prev.counter {
 		return false
 	}
+	entry := prev
 	if !ok {
-		runtime.AddCleanup(w, forgetResetCounter, key)
+		entry.cleanup = runtime.AddCleanup(w, forgetResetCounter, key)
 	}
-	viewerResetCounters[key] = counter
+	entry.counter = counter
+	viewerResetCounters[key] = entry
 	return true
 }
 
 func forgetResetCounter(key weak.Pointer[ggwd.Window]) {
 	viewerResetMu.Lock()
-	delete(viewerResetCounters, key)
+	if entry, ok := viewerResetCounters[key]; ok {
+		entry.cleanup.Stop()
+		delete(viewerResetCounters, key)
+	}
 	viewerResetMu.Unlock()
 }
 
@@ -295,11 +315,17 @@ func SetTextInput(w *ggwd.Window, t *remote.TextInput) {
 
 // SetSize applies an explicit client area resize request to w.
 func SetSize(w *ggwd.Window, s *remote.SetSize) {
+	if w == nil || s == nil {
+		return
+	}
 	w.SetSize(s.Width, s.Height)
 }
 
 // SetPosition applies an explicit window position request to w, honoring MonitorID when set.
 func SetPosition(w *ggwd.Window, p *remote.SetPosition) {
+	if w == nil || p == nil {
+		return
+	}
 	if p.MonitorID != "" {
 		if m := monitorByID(p.MonitorID); m != nil {
 			w.SetPositionOn(m, p.X, p.Y)
@@ -309,16 +335,30 @@ func SetPosition(w *ggwd.Window, p *remote.SetPosition) {
 	w.SetPosition(p.X, p.Y)
 }
 
+const (
+	maxIconCount  = 32
+	maxIconEdge   = 4096
+	maxIconPixels = 16 << 20
+)
+
 // SetIcon decodes PNG icons in ic and applies them to w. An empty or nil Icons slice clears the
 // window icon.
 func SetIcon(w *ggwd.Window, ic *remote.SetIcon) {
+	if w == nil {
+		return
+	}
 	if ic == nil || len(ic.Icons) == 0 {
 		w.SetIcon(nil)
 		return
 	}
-	imgs := make([]image.Image, 0, len(ic.Icons))
-	for _, b := range ic.Icons {
+	limit := min(len(ic.Icons), maxIconCount)
+	imgs := make([]image.Image, 0, limit)
+	for _, b := range ic.Icons[:limit] {
 		if len(b) == 0 {
+			continue
+		}
+		cfg, err := png.DecodeConfig(bytes.NewReader(b))
+		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxIconEdge || cfg.Height > maxIconEdge || int64(cfg.Width)*int64(cfg.Height) > maxIconPixels {
 			continue
 		}
 		img, err := png.Decode(bytes.NewReader(b))
@@ -333,16 +373,25 @@ func SetIcon(w *ggwd.Window, ic *remote.SetIcon) {
 
 // SetColorMode applies the app's preferred color mode to the viewer process.
 func SetColorMode(c *remote.SetColorMode) {
+	if c == nil {
+		return
+	}
 	ggwd.SetPreferredColorMode(ggwd.ColorMode(c.Mode))
 }
 
 // SetDockIcon applies the app's Dock icon visibility to the viewer process on macOS.
 func SetDockIcon(d *remote.SetDockIcon) {
+	if d == nil {
+		return
+	}
 	ggwd.SetDockIcon(d.Visible)
 }
 
 // ApplyTitlebar updates the titlebar hiding and traffic light position on an existing window w.
 func ApplyTitlebar(w *ggwd.Window, hidden bool, trafficLightsSet bool, x, y float64) {
+	if w == nil {
+		return
+	}
 	w.SetTitlebarHidden(hidden)
 	if hidden && trafficLightsSet {
 		w.SetTrafficLights(&ggwd.Point{X: x, Y: y})
@@ -353,6 +402,9 @@ func ApplyTitlebar(w *ggwd.Window, hidden bool, trafficLightsSet bool, x, y floa
 
 // Do does the app's request to w.
 func Do(w *ggwd.Window, r *remote.WindowRequest) {
+	if w == nil || r == nil {
+		return
+	}
 	switch r.Request {
 	case remote.RequestStartDrag:
 		w.StartDrag()

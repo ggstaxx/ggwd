@@ -35,7 +35,11 @@ type Conn struct {
 	sendM   sync.Mutex
 
 	buf []byte // received and not yet decoded
-	fds []int  // files received and not yet given to a SharedMemory (unix systems)
+
+	fdsM   sync.Mutex
+	fds    []int // files received and not yet given to a SharedMemory (unix systems)
+	closed bool
+	oob    []byte // reusable control-message scratch buffer for ReadMsgUnix
 }
 
 // NewConn returns the protocol's end of c, speaking [Version] by default.
@@ -76,6 +80,9 @@ func Dial(path string) (*Conn, error) {
 // Send sends m. A SharedMemory's file goes with it where the system passes files.
 func (c *Conn) Send(m Message) error {
 	b := EncodeVersion(m, c.Version())
+	if len(b)-4 > MaxFrameSize {
+		return fmt.Errorf("remote: outgoing frame of %d bytes exceeds MaxFrameSize", len(b)-4)
+	}
 	c.sendM.Lock()
 	defer c.sendM.Unlock()
 	if sm, ok := m.(*SharedMemory); ok {
@@ -128,9 +135,17 @@ func (c *Conn) read() error {
 	if err != nil {
 		return err
 	}
-	// Compact what is left of the buffer before it grows.
+	// Compact or shrink the read buffer to avoid retaining huge backing arrays after large frames.
 	if len(c.buf) == 0 {
-		c.buf = c.buf[:0:0]
+		if cap(c.buf) > 1<<20 {
+			c.buf = nil
+		} else {
+			c.buf = c.buf[:0]
+		}
+	} else if cap(c.buf) > 1<<20 && cap(c.buf)-len(c.buf) > cap(c.buf)/2 {
+		compacted := make([]byte, len(c.buf))
+		copy(compacted, c.buf)
+		c.buf = compacted
 	}
 	c.buf = append(c.buf, b[:n]...)
 	if n == 0 {
@@ -141,6 +156,7 @@ func (c *Conn) read() error {
 
 // Close closes the connection, and the files received that no message took.
 func (c *Conn) Close() error {
+	err := c.c.Close()
 	c.closeFiles()
-	return c.c.Close()
+	return err
 }

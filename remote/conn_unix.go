@@ -19,8 +19,11 @@ package remote
 import (
 	"errors"
 	"os"
+	"runtime"
 	"syscall"
 )
+
+const maxPendingFDs = 64
 
 // sendSharedMemory sends the start of sm's frame b with sm's file as an SCM_RIGHTS control
 // message, and returns the rest of b.
@@ -29,6 +32,7 @@ func (c *Conn) sendSharedMemory(b []byte, sm *SharedMemory) ([]byte, error) {
 		return nil, errors.New("remote: a SharedMemory without its file")
 	}
 	n, oobn, err := c.c.WriteMsgUnix(b, syscall.UnixRights(int(sm.File.Fd())), nil)
+	runtime.KeepAlive(sm.File)
 	if err != nil {
 		return nil, err
 	}
@@ -40,40 +44,82 @@ func (c *Conn) sendSharedMemory(b []byte, sm *SharedMemory) ([]byte, error) {
 
 // receivedSharedMemory gives sm the file that came with it.
 func (c *Conn) receivedSharedMemory(sm *SharedMemory) error {
+	c.fdsM.Lock()
 	if len(c.fds) == 0 {
+		c.fdsM.Unlock()
 		return errors.New("remote: a SharedMemory came without its file")
 	}
-	sm.File = os.NewFile(uintptr(c.fds[0]), "ggwd-remote-shm")
+	fd := c.fds[0]
 	c.fds = c.fds[1:]
+	c.fdsM.Unlock()
+	sm.File = os.NewFile(uintptr(fd), "ggwd-remote-shm")
 	return nil
 }
 
 // readMsg reads into b, keeping the files that come with it.
 func (c *Conn) readMsg(b []byte) (int, error) {
-	oob := make([]byte, syscall.CmsgSpace(4*4))
-	n, oobn, _, _, err := c.c.ReadMsgUnix(b, oob)
+	if len(c.oob) == 0 {
+		c.oob = make([]byte, syscall.CmsgSpace(4*4))
+	}
+	n, oobn, flags, _, err := c.c.ReadMsgUnix(b, c.oob)
 	if err != nil {
 		return 0, err
 	}
+	var received []int
 	if oobn > 0 {
-		msgs, err := syscall.ParseSocketControlMessage(oob[:oobn])
-		if err != nil {
-			return 0, err
+		msgs, parseErr := syscall.ParseSocketControlMessage(c.oob[:oobn])
+		if parseErr != nil {
+			return 0, parseErr
 		}
 		for _, msg := range msgs {
-			fds, err := syscall.ParseUnixRights(&msg)
-			if err != nil {
-				return 0, err
+			if msg.Header.Level != syscall.SOL_SOCKET || msg.Header.Type != syscall.SCM_RIGHTS {
+				continue
 			}
-			c.fds = append(c.fds, fds...)
+			fds, fdErr := syscall.ParseUnixRights(&msg)
+			if fdErr != nil {
+				for _, fd := range received {
+					_ = syscall.Close(fd)
+				}
+				return 0, fdErr
+			}
+			for _, fd := range fds {
+				syscall.CloseOnExec(fd)
+				received = append(received, fd)
+			}
 		}
+	}
+	if flags&syscall.MSG_CTRUNC != 0 {
+		for _, fd := range received {
+			_ = syscall.Close(fd)
+		}
+		return 0, errors.New("remote: control message truncated")
+	}
+	if len(received) > 0 {
+		c.fdsM.Lock()
+		if c.closed || len(c.fds)+len(received) > maxPendingFDs {
+			closed := c.closed
+			c.fdsM.Unlock()
+			for _, fd := range received {
+				_ = syscall.Close(fd)
+			}
+			if closed {
+				return 0, errors.New("remote: the connection closed")
+			}
+			return 0, errors.New("remote: too many pending shared memory files")
+		}
+		c.fds = append(c.fds, received...)
+		c.fdsM.Unlock()
 	}
 	return n, nil
 }
 
 func (c *Conn) closeFiles() {
-	for _, fd := range c.fds {
+	c.fdsM.Lock()
+	c.closed = true
+	fds := c.fds
+	c.fds = nil
+	c.fdsM.Unlock()
+	for _, fd := range fds {
 		_ = syscall.Close(fd)
 	}
-	c.fds = nil
 }

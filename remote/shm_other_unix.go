@@ -21,3 +21,5 @@ import "os"
 func anonymousFile() (*os.File, error) {
 	return anonymousTempFile()
 }
+
+func sealSharedMemory(*os.File) {}

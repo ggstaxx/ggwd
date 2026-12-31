@@ -30,7 +30,11 @@ const Version = 8
 // MinVersion is the oldest protocol version this package can negotiate with a peer.
 const MinVersion = 7
 
-const versionOrderedIME = 8
+// VersionOrderedIME is the oldest protocol version that carries ordered IME fields,
+// generation-safe reset counters, and sequenced surrounding-text context.
+const VersionOrderedIME = 8
+
+const versionOrderedIME = VersionOrderedIME
 
 // EnvSocket is the environment variable that names the viewer's socket. An app built with the
 // ggwd_remote tag runs remotely when it is set.
@@ -631,6 +635,9 @@ func (m *SetIcon) decode(r *reader) {
 		m.Icons = make([][]byte, n)
 		for i := range m.Icons {
 			m.Icons[i] = r.bytes()
+			if r.err != nil {
+				return
+			}
 		}
 	}
 }
@@ -891,6 +898,9 @@ func (m *Monitors) decode(r *reader) {
 			mon.WorkX, mon.WorkY, mon.WorkWidth, mon.WorkHeight = r.f64(), r.f64(), r.f64(), r.f64()
 			mon.Scale = r.f64()
 			mon.RefreshRate = r.i32()
+			if r.err != nil {
+				return
+			}
 		}
 	}
 	if n := r.count(8); n > 0 {
@@ -899,6 +909,9 @@ func (m *Monitors) decode(r *reader) {
 			m.WindowMonitors[i] = WindowMonitor{
 				WindowID:  r.u32(),
 				MonitorID: r.str(),
+			}
+			if r.err != nil {
+				return
 			}
 		}
 	}
@@ -992,6 +1005,9 @@ func (m *Input) decode(r *reader) {
 		m.Paths = make([]string, n)
 		for i := range m.Paths {
 			m.Paths[i] = r.str()
+			if r.err != nil {
+				return
+			}
 		}
 	}
 	if r.protoVersion() >= versionOrderedIME {
@@ -1024,6 +1040,9 @@ func (m *Pixels) decode(r *reader) {
 	m.Pixels = make([][]byte, n)
 	for i := range m.Pixels {
 		m.Pixels[i] = r.bytes()
+		if r.err != nil {
+			return
+		}
 	}
 }
 
@@ -1056,11 +1075,20 @@ func (m *Batch) decode(r *reader) {
 	m.Seq, m.InputSeq = r.u64(), r.u64()
 	m.Present = r.bool()
 	m.Offset, m.Length = int64(r.u64()), int64(r.u64())
+	if m.Offset < 0 || m.Length < 0 || m.Offset > math.MaxInt64-m.Length {
+		if r.err == nil {
+			r.err = errors.New("invalid batch offset or length")
+		}
+		return
+	}
 	if r.bool() {
 		m.Read = &ReadRequest{Image: r.u32()}
 		m.Read.Regions = make([]image.Rectangle, r.count(16))
 		for i := range m.Read.Regions {
 			m.Read.Regions[i] = r.rect()
+			if r.err != nil {
+				return
+			}
 		}
 	}
 }
