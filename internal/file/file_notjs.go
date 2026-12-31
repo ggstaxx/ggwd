@@ -17,6 +17,7 @@
 package file
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -58,6 +59,27 @@ func NewVirtualFS(paths []string) (*VirtualFS, error) {
 	return &VirtualFS{
 		root: root,
 	}, nil
+}
+
+// GivenPaths returns the real absolute paths explicitly given to NewVirtualFS, in lexical order,
+// without synthetic intermediate directories created to reach them.
+func (v *VirtualFS) GivenPaths() []string {
+	if v == nil || v.root == nil {
+		return nil
+	}
+	var out []string
+	var walk func(n *virtualFSNode)
+	walk = func(n *virtualFSNode) {
+		if n.given {
+			out = append(out, n.absPath)
+			return
+		}
+		for _, c := range n.children {
+			walk(c)
+		}
+	}
+	walk(v.root)
+	return out
 }
 
 func (v *VirtualFS) Open(name string) (fs.File, error) {
@@ -109,7 +131,13 @@ func (v *VirtualFS) ReadDir(name string) ([]fs.DirEntry, error) {
 	defer func() {
 		_ = f.Close()
 	}()
-	return f.ReadDir(-1)
+	ents, err := f.ReadDir(-1)
+	if len(ents) > 1 {
+		slices.SortFunc(ents, func(a, b fs.DirEntry) int {
+			return cmp.Compare(a.Name(), b.Name())
+		})
+	}
+	return ents, err
 }
 
 func (v *VirtualFS) ReadFile(name string) ([]byte, error) {
@@ -407,7 +435,7 @@ func (v *virtualDir) ReadDir(count int) ([]fs.DirEntry, error) {
 		fi, err := os.Stat(c.absPath)
 		if err != nil {
 			if count <= 0 {
-				return ents, err
+				return ents[:i], err
 			}
 			return nil, err
 		}

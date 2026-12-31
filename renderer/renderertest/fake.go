@@ -48,46 +48,72 @@ func (r *Fake) add(c Call) {
 	r.calls = append(r.calls, c)
 }
 func (r *Fake) Start(e renderer.Env) (renderer.Needs, error) {
+	r.mu.Lock()
 	r.Env = e
-	r.Record("Start")
-	return r.Needs, nil
+	r.calls = append(r.calls, Call{Method: "Start"})
+	needs := r.Needs
+	r.mu.Unlock()
+	return needs, nil
 }
 func (r *Fake) UseGLContext(renderer.GLContext) error { r.Record("UseGLContext"); return nil }
 func (r *Fake) NewSurface(t renderer.Target, b bool) (renderer.Surface, error) {
+	r.mu.Lock()
 	r.count++
-	r.add(Call{Method: "NewSurface", Surface: r.count, Target: t, Transparent: b})
-	return &surface{r, r.count}, nil
+	id := r.count
+	r.calls = append(r.calls, Call{Method: "NewSurface", Surface: id, Target: t, Transparent: b})
+	r.mu.Unlock()
+	return &surface{r, id}, nil
 }
 func (r *Fake) BeginFrame() (renderer.Frame, error) {
-	r.Record("BeginFrame")
+	r.mu.Lock()
+	r.calls = append(r.calls, Call{Method: "BeginFrame"})
 	if r.active || r.stopped {
+		r.mu.Unlock()
 		return nil, errors.New("renderertest: invalid BeginFrame")
 	}
 	r.active = true
+	r.mu.Unlock()
 	return frame{r}, nil
 }
 func (r *Fake) Submit(p bool) (renderer.SubmitResult, error) {
-	r.add(Call{Method: "Submit", Present: p})
-	if r.active {
-		return renderer.SubmitResult{}, errors.New("renderertest: Submit inside frame")
+	r.mu.Lock()
+	r.calls = append(r.calls, Call{Method: "Submit", Present: p})
+	if r.active || r.stopped {
+		r.mu.Unlock()
+		return renderer.SubmitResult{}, errors.New("renderertest: invalid Submit")
 	}
-	return r.Result, nil
+	res := r.Result
+	r.mu.Unlock()
+	return res, nil
 }
 func (r *Fake) FinishForcedFrame() error { r.Record("FinishForcedFrame"); return nil }
 func (r *Fake) Idle() error              { r.Record("Idle"); return nil }
-func (r *Fake) Stop() error              { r.Record("Stop"); r.stopped = true; return nil }
+func (r *Fake) Stop() error {
+	r.mu.Lock()
+	r.calls = append(r.calls, Call{Method: "Stop"})
+	r.stopped = true
+	r.mu.Unlock()
+	return nil
+}
 
 type frame struct{ r *Fake }
 
 func (f frame) Prepare(s renderer.Surface, w, h int) bool {
-	f.r.add(Call{Method: "Prepare", Surface: s.(*surface).id, Width: w, Height: h})
+	var id int
+	if sf, ok := s.(*surface); ok && sf != nil {
+		id = sf.id
+	}
+	f.r.add(Call{Method: "Prepare", Surface: id, Width: w, Height: h})
 	return w > 0 && h > 0
 }
 func (f frame) End() error {
-	f.r.Record("End")
+	f.r.mu.Lock()
+	f.r.calls = append(f.r.calls, Call{Method: "End"})
 	active := f.r.active
+	stopped := f.r.stopped
 	f.r.active = false
-	if !active || f.r.stopped {
+	f.r.mu.Unlock()
+	if !active || stopped {
 		return errors.New("renderertest: invalid End")
 	}
 	return nil

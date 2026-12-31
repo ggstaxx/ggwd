@@ -27,9 +27,23 @@ func (k *Keyboard) Set(key Key, pressed bool) {
 	}
 }
 
-// IsPressed reports whether key is held.
+// IsPressed reports whether key is held. For the generic modifier keys (KeyShift, KeyControl,
+// KeyAlt, KeyMeta), it reports whether either side's key is held.
 func (k *Keyboard) IsPressed(key Key) bool {
-	return key >= 0 && key <= KeyMax && k.held[key]
+	if key < 0 || key > KeyMax {
+		return false
+	}
+	switch key {
+	case KeyShift:
+		return k.held[KeyShift] || k.held[KeyShiftLeft] || k.held[KeyShiftRight]
+	case KeyControl:
+		return k.held[KeyControl] || k.held[KeyControlLeft] || k.held[KeyControlRight]
+	case KeyAlt:
+		return k.held[KeyAlt] || k.held[KeyAltLeft] || k.held[KeyAltRight]
+	case KeyMeta:
+		return k.held[KeyMeta] || k.held[KeyMetaLeft] || k.held[KeyMetaRight]
+	}
+	return k.held[key]
 }
 
 // Mods reports the modifier keys held, on either side.

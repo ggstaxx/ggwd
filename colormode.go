@@ -74,7 +74,18 @@ type systemColorCache struct {
 	m           sync.Mutex
 }
 
+func (s *systemColorCache) set(mode ColorMode) {
+	s.m.Lock()
+	defer s.m.Unlock()
+	now := time.Now()
+	s.mode.Store(int32(mode))
+	s.lastUpdated.Store(&now)
+}
+
 func (s *systemColorCache) get() ColorMode {
+	if colormode.HasOverride() {
+		return ColorMode(colormode.SystemColorMode())
+	}
 	if t := s.lastUpdated.Load(); t != nil && time.Since(*t) < time.Second {
 		return ColorMode(s.mode.Load())
 	}
@@ -82,6 +93,9 @@ func (s *systemColorCache) get() ColorMode {
 	s.m.Lock()
 	defer s.m.Unlock()
 
+	if colormode.HasOverride() {
+		return ColorMode(colormode.SystemColorMode())
+	}
 	now := time.Now()
 	if t := s.lastUpdated.Load(); t != nil && now.Sub(*t) < time.Second {
 		return ColorMode(s.mode.Load())

@@ -92,7 +92,13 @@ type Window struct {
 }
 
 func init() {
-	windowbridge.UI = func(w any) ui.AppWindow { return w.(*Window).ui }
+	windowbridge.UI = func(w any) ui.AppWindow {
+		win, _ := w.(*Window)
+		if win == nil {
+			return nil
+		}
+		return win.ui
+	}
 }
 
 // NewWindow creates a window. It can be called only while Run runs, from the handler.
@@ -142,10 +148,14 @@ func dip(v float64) int {
 
 // sizeLimit converts a size limit to the window system's, where a negative one is no limit.
 func sizeLimit(v float64) int {
-	if v <= 0 {
+	if math.IsNaN(v) || v <= 0 {
 		return -1
 	}
-	return dip(v)
+	n := dip(v)
+	if n <= 0 {
+		return -1
+	}
+	return n
 }
 
 // Close closes the window after the current event is handled, without a CloseEvent. A

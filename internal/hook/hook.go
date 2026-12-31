@@ -32,9 +32,14 @@ func AppendHookOnBeforeUpdate(f func() error) {
 
 func RunBeforeUpdateHooks() error {
 	m.Lock()
-	defer m.Unlock()
+	if len(onBeforeUpdateHooks) == 0 {
+		m.Unlock()
+		return nil
+	}
+	hooks := append([]func() error(nil), onBeforeUpdateHooks...)
+	m.Unlock()
 
-	for _, f := range onBeforeUpdateHooks {
+	for _, f := range hooks {
 		if err := f(); err != nil {
 			return err
 		}
@@ -55,9 +60,14 @@ func AppendHookOnBeforeUpdateWithVMGuestInfo(f func(vmGuest bool) error) {
 
 func RunBeforeUpdateHooksWithVMGuestInfo(vmGuest bool) error {
 	m.Lock()
-	defer m.Unlock()
+	if len(onBeforeUpdateWithVMGuestInfoHooks) == 0 {
+		m.Unlock()
+		return nil
+	}
+	hooks := append([]func(bool) error(nil), onBeforeUpdateWithVMGuestInfoHooks...)
+	m.Unlock()
 
-	for _, f := range onBeforeUpdateWithVMGuestInfoHooks {
+	for _, f := range hooks {
 		if err := f(vmGuest); err != nil {
 			return err
 		}
@@ -85,26 +95,40 @@ func OnResumeAudio(f func() error) {
 
 func SuspendAudio() error {
 	m.Lock()
-	defer m.Unlock()
 	if audioSuspended {
+		m.Unlock()
 		return nil
 	}
-	audioSuspended = true
-	if onSuspendAudio != nil {
-		return onSuspendAudio()
+	fn := onSuspendAudio
+	m.Unlock()
+
+	if fn != nil {
+		if err := fn(); err != nil {
+			return err
+		}
 	}
+	m.Lock()
+	audioSuspended = true
+	m.Unlock()
 	return nil
 }
 
 func ResumeAudio() error {
 	m.Lock()
-	defer m.Unlock()
 	if !audioSuspended {
+		m.Unlock()
 		return nil
 	}
-	audioSuspended = false
-	if onResumeAudio != nil {
-		return onResumeAudio()
+	fn := onResumeAudio
+	m.Unlock()
+
+	if fn != nil {
+		if err := fn(); err != nil {
+			return err
+		}
 	}
+	m.Lock()
+	audioSuspended = false
+	m.Unlock()
 	return nil
 }

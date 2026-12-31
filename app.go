@@ -45,15 +45,36 @@ func Run(h Handler, options *RunOptions) error {
 	if options == nil || options.Renderer == nil {
 		return ErrNoRenderer
 	}
+	if h == nil {
+		return errors.New("ggwd: Handler is required")
+	}
 	op := toUIRunOptions(options)
 
 	if err := ui.Get().RunApp(&appForUI{handler: h}, op); err != nil {
-		if errors.Is(err, Termination) {
-			return nil
-		}
-		return err
+		return withoutTermination(err)
 	}
 	return nil
+}
+
+// withoutTermination removes Termination from err while preserving any other errors joined with it
+// (such as teardown errors from Renderer.Stop or glfw.Terminate).
+func withoutTermination(err error) error {
+	if err == nil || err == Termination {
+		return nil
+	}
+	if multi, ok := err.(interface{ Unwrap() []error }); ok {
+		var kept []error
+		for _, sub := range multi.Unwrap() {
+			if sub := withoutTermination(sub); sub != nil {
+				kept = append(kept, sub)
+			}
+		}
+		return errors.Join(kept...)
+	}
+	if errors.Is(err, Termination) {
+		return nil
+	}
+	return err
 }
 
 // appForUI adapts a Handler to ui.App.
@@ -81,7 +102,9 @@ func eventFromUI(ev ui.Event) Event {
 	case ui.BackgroundFrameEvent:
 		return BackgroundFrameEvent{}
 	case ui.SystemColorModeEvent:
-		return SystemColorModeEvent{Mode: ColorMode(ev.Mode)}
+		mode := ColorMode(ev.Mode)
+		theSystemColorCache.set(mode)
+		return SystemColorModeEvent{Mode: mode}
 	case ui.MonitorEvent:
 		return MonitorEvent{}
 	case ui.QuitEvent:

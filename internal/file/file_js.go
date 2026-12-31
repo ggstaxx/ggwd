@@ -15,10 +15,12 @@
 package file
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"sync"
 	"syscall/js"
 	"time"
@@ -69,6 +71,9 @@ func (f *FileEntryFS) Open(name string) (fs.File, error) {
 				}
 			}
 		}
+		if dirName == "" {
+			dirName = "."
+		}
 		return &dir{
 			name:       dirName,
 			dirEntries: f.rootEntries,
@@ -76,33 +81,8 @@ func (f *FileEntryFS) Open(name string) (fs.File, error) {
 	}
 
 	for _, ent := range f.rootEntries {
-		var chEntry chan js.Value
-		cbSuccess := js.FuncOf(func(this js.Value, args []js.Value) any {
-			chEntry <- args[0]
-			close(chEntry)
-			return nil
-		})
-		defer cbSuccess.Release()
-
-		cbFailure := js.FuncOf(func(this js.Value, args []js.Value) any {
-			close(chEntry)
-			return nil
-		})
-		defer cbFailure.Release()
-
-		chEntry = make(chan js.Value, 1)
-		ent.Call("getFile", name, nil, cbSuccess, cbFailure)
-		if entry := <-chEntry; entry.Truthy() {
-			return &file{entry: entry}, nil
-		}
-
-		chEntry = make(chan js.Value, 1)
-		ent.Call("getDirectory", name, nil, cbSuccess, cbFailure)
-		if entry := <-chEntry; entry.Truthy() {
-			return &dir{
-				name:       entry.Get("name").String(),
-				dirEntries: []js.Value{entry},
-			}, nil
+		if f, err, ok := openFromRootEntry(ent, name); ok {
+			return f, err
 		}
 	}
 
@@ -111,6 +91,38 @@ func (f *FileEntryFS) Open(name string) (fs.File, error) {
 		Path: name,
 		Err:  fs.ErrNotExist,
 	}
+}
+
+func openFromRootEntry(ent js.Value, name string) (fs.File, error, bool) {
+	var chEntry chan js.Value
+	cbSuccess := js.FuncOf(func(this js.Value, args []js.Value) any {
+		chEntry <- args[0]
+		close(chEntry)
+		return nil
+	})
+	defer cbSuccess.Release()
+
+	cbFailure := js.FuncOf(func(this js.Value, args []js.Value) any {
+		close(chEntry)
+		return nil
+	})
+	defer cbFailure.Release()
+
+	chEntry = make(chan js.Value, 1)
+	ent.Call("getFile", name, nil, cbSuccess, cbFailure)
+	if entry := <-chEntry; entry.Truthy() {
+		return &file{entry: entry}, nil, true
+	}
+
+	chEntry = make(chan js.Value, 1)
+	ent.Call("getDirectory", name, nil, cbSuccess, cbFailure)
+	if entry := <-chEntry; entry.Truthy() {
+		return &dir{
+			name:       entry.Get("name").String(),
+			dirEntries: []js.Value{entry},
+		}, nil, true
+	}
+	return nil, nil, false
 }
 
 func (f *FileEntryFS) ReadDir(name string) ([]fs.DirEntry, error) {
@@ -180,36 +192,59 @@ type file struct {
 	mu sync.Mutex
 }
 
-func getFile(entry js.Value) js.Value {
+func getFile(entry js.Value) (js.Value, error) {
 	ch := make(chan js.Value, 1)
+	chErr := make(chan js.Value, 1)
 	cb := js.FuncOf(func(this js.Value, args []js.Value) any {
 		ch <- args[0]
 		return nil
 	})
 	defer cb.Release()
+	errCb := js.FuncOf(func(this js.Value, args []js.Value) any {
+		if len(args) > 0 {
+			chErr <- args[0]
+		} else {
+			chErr <- js.ValueOf("file error")
+		}
+		return nil
+	})
+	defer errCb.Release()
 
-	entry.Call("file", cb)
-	return <-ch
+	entry.Call("file", cb, errCb)
+	select {
+	case v := <-ch:
+		return v, nil
+	case err := <-chErr:
+		return js.Value{}, fmt.Errorf("file: %s", err.Call("toString").String())
+	}
 }
 
 // ensureFileLocked returns the JS File of the entry.
 //
 // The caller must hold f.mu.
-func (f *file) ensureFileLocked() js.Value {
+func (f *file) ensureFileLocked() (js.Value, error) {
 	if f.file.Truthy() {
-		return f.file
+		return f.file, nil
 	}
-	f.file = getFile(f.entry)
-	return f.file
+	fl, err := getFile(f.entry)
+	if err != nil {
+		return js.Value{}, err
+	}
+	f.file = fl
+	return f.file, nil
 }
 
 func (f *file) Stat() (fs.FileInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	fl, err := f.ensureFileLocked()
+	if err != nil {
+		return nil, err
+	}
 	return &fileInfo{
 		name: f.entry.Get("name").String(),
-		file: f.ensureFileLocked(),
+		file: fl,
 	}, nil
 }
 
@@ -219,6 +254,11 @@ func (f *file) Stat() (fs.FileInfo, error) {
 func (f *file) ensureUint8ArrayLocked() (js.Value, error) {
 	if f.uint8Array.Truthy() {
 		return f.uint8Array, nil
+	}
+
+	fl, err := f.ensureFileLocked()
+	if err != nil {
+		return js.Value{}, err
 	}
 
 	chArrayBuffer := make(chan js.Value, 1)
@@ -235,7 +275,7 @@ func (f *file) ensureUint8ArrayLocked() (js.Value, error) {
 	})
 	defer cbCatch.Release()
 
-	f.ensureFileLocked().Call("arrayBuffer").Call("then", cbThen).Call("catch", cbCatch)
+	fl.Call("arrayBuffer").Call("then", cbThen).Call("catch", cbCatch)
 	select {
 	case ab := <-chArrayBuffer:
 		f.uint8Array = js.Global().Get("Uint8Array").New(ab)
@@ -332,49 +372,18 @@ func (d *dir) ReadDir(count int) ([]fs.DirEntry, error) {
 	if d.fileEntries == nil {
 		// The callbacks below run on another goroutine. fileEntries is published to d only after
 		// the channel is closed, so that d's fields are written by this goroutine alone.
-		var fileEntries []js.Value
+		fileEntries := []js.Value{}
 		names := map[string]struct{}{}
 		for _, dirEntry := range d.dirEntries {
-			ch := make(chan struct{})
-			var rec js.Func
-			cb := js.FuncOf(func(this js.Value, args []js.Value) any {
-				entries := args[0]
-				if entries.Length() == 0 {
-					close(ch)
-					return nil
-				}
-				for i := 0; i < entries.Length(); i++ {
-					ent := entries.Index(i)
-					name := ent.Get("name").String()
-					// A name can be empty when this directory is a root directory.
-					if name == "" {
-						continue
-					}
-					// Avoid entry duplications. Entry duplications happen when multiple files are dropped on Chrome.
-					if _, ok := names[name]; ok {
-						continue
-					}
-					if !ent.Get("isFile").Bool() && !ent.Get("isDirectory").Bool() {
-						continue
-					}
-					fileEntries = append(fileEntries, ent)
-					names[name] = struct{}{}
-				}
-				rec.Value.Call("call")
-				return nil
-			})
-			defer cb.Release()
-
-			reader := dirEntry.Call("createReader")
-			rec = js.FuncOf(func(this js.Value, args []js.Value) any {
-				reader.Call("readEntries", cb)
-				return nil
-			})
-			defer rec.Release()
-
-			rec.Value.Call("call")
-			<-ch
+			entries, err := readDirectoryEntry(dirEntry, names)
+			if err != nil {
+				return nil, err
+			}
+			fileEntries = append(fileEntries, entries...)
 		}
+		slices.SortFunc(fileEntries, func(a, b js.Value) int {
+			return cmp.Compare(a.Get("name").String(), b.Get("name").String())
+		})
 		d.fileEntries = fileEntries
 	}
 
@@ -398,13 +407,76 @@ func (d *dir) ReadDir(count int) ([]fs.DirEntry, error) {
 			name: entry.Get("name").String(),
 		}
 		if entry.Get("isFile").Bool() {
-			fi.file = getFile(entry)
+			fl, err := getFile(entry)
+			if err != nil {
+				if count <= 0 {
+					return ents[:i], err
+				}
+				return nil, err
+			}
+			fi.file = fl
 		}
 		ents[i] = fs.FileInfoToDirEntry(fi)
 	}
 	d.offset += n
 
 	return ents, nil
+}
+
+func readDirectoryEntry(dirEntry js.Value, names map[string]struct{}) ([]js.Value, error) {
+	var fileEntries []js.Value
+	ch := make(chan error, 1)
+	var rec js.Func
+	cb := js.FuncOf(func(this js.Value, args []js.Value) any {
+		entries := args[0]
+		if entries.Length() == 0 {
+			ch <- nil
+			return nil
+		}
+		for i := 0; i < entries.Length(); i++ {
+			ent := entries.Index(i)
+			name := ent.Get("name").String()
+			// A name can be empty when this directory is a root directory.
+			if name == "" {
+				continue
+			}
+			// Avoid entry duplications. Entry duplications happen when multiple files are dropped on Chrome.
+			if _, ok := names[name]; ok {
+				continue
+			}
+			if !ent.Get("isFile").Bool() && !ent.Get("isDirectory").Bool() {
+				continue
+			}
+			fileEntries = append(fileEntries, ent)
+			names[name] = struct{}{}
+		}
+		rec.Value.Call("call")
+		return nil
+	})
+	defer cb.Release()
+
+	errCb := js.FuncOf(func(this js.Value, args []js.Value) any {
+		if len(args) > 0 {
+			ch <- fmt.Errorf("file: %s", args[0].Call("toString").String())
+		} else {
+			ch <- errors.New("file: readEntries failed")
+		}
+		return nil
+	})
+	defer errCb.Release()
+
+	reader := dirEntry.Call("createReader")
+	rec = js.FuncOf(func(this js.Value, args []js.Value) any {
+		reader.Call("readEntries", cb, errCb)
+		return nil
+	})
+	defer rec.Release()
+
+	rec.Value.Call("call")
+	if err := <-ch; err != nil {
+		return nil, err
+	}
+	return fileEntries, nil
 }
 
 type fileInfo struct {

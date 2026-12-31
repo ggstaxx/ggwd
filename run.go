@@ -164,7 +164,10 @@ func defaultX11InstanceName() string {
 		return "ggwd"
 	}
 	base := filepath.Base(os.Args[0])
-	return strings.TrimSuffix(base, filepath.Ext(base))
+	if name := strings.TrimSuffix(base, filepath.Ext(base)); name != "" {
+		return name
+	}
+	return "ggwd"
 }
 
 // AbsPather is a directory entry or a file that has a path in the real file system.
@@ -201,8 +204,8 @@ func RequestBackgroundFrame() {
 
 // Remote reports whether the app's windows are shown by a viewer in another process, as an app
 // built with the ggwd_remote tag and started with the viewer's socket in its environment is (see
-// package ggwd/remote). Such an app has one window, no native handle and no native menus. It is
-// set once Run starts.
+// package ggwd/remote). Such an app has no local native window handle and forwards its windows,
+// menus and trays to the viewer. It is set once Run starts.
 func Remote() bool {
 	return ui.Get().Remote()
 }

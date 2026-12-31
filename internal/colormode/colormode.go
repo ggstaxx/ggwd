@@ -31,11 +31,32 @@ const (
 // override is the color mode SystemColorMode reports in place of the system's, when set.
 var override atomic.Pointer[func() ColorMode]
 
-// SetOverride makes SystemColorMode report f's color mode instead of asking the system. An app
-// whose window another process shows reports that process's: asking the system itself would
-// create the app object on macOS, which an app with no window of its own must not.
+// mainThreadRunner, when set, dispatches AppKit queries on macOS onto the OS main thread.
+var mainThreadRunner atomic.Pointer[func(func())]
+
+// SetOverride makes SystemColorMode report f's color mode instead of asking the system. Passing
+// nil clears the override.
 func SetOverride(f func() ColorMode) {
+	if f == nil {
+		override.Store(nil)
+		return
+	}
 	override.Store(&f)
+}
+
+// HasOverride reports whether a color mode override is active.
+func HasOverride() bool {
+	return override.Load() != nil
+}
+
+// SetMainThreadRunner registers a function that runs f synchronously on the OS main thread.
+// Passing nil clears it.
+func SetMainThreadRunner(run func(func())) {
+	if run == nil {
+		mainThreadRunner.Store(nil)
+		return
+	}
+	mainThreadRunner.Store(&run)
 }
 
 func SystemColorMode() ColorMode {

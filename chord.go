@@ -91,6 +91,7 @@ func ParseChord(s string) (Chord, error) {
 	if strings.HasSuffix(s, "++") {
 		parts = append(parts[:len(parts)-2], "plus")
 	}
+	var hasKey bool
 	for i, p := range parts {
 		last := i == len(parts)-1
 		switch p {
@@ -113,8 +114,9 @@ func ParseChord(s string) (Chord, error) {
 				return c, errors.New("ggwd: unknown key " + s)
 			}
 			c.Key = k
+			hasKey = true
 		}
-		if last && c.Key == 0 && p != "a" {
+		if last && !hasKey {
 			return c, errors.New("ggwd: chord " + s + " names no key")
 		}
 	}

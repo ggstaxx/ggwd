@@ -105,50 +105,89 @@ func WaylandDisplay() uintptr {
 	return ui.Get().WaylandDisplay()
 }
 
+func uiWindow(w *ggwd.Window) ui.AppWindow {
+	if w == nil || windowbridge.UI == nil {
+		return nil
+	}
+	return windowbridge.UI(w)
+}
+
 // WaylandSurface returns the window's wl_surface* pointer on Wayland, or 0 elsewhere.
 func WaylandSurface(w *ggwd.Window) uintptr {
-	return windowbridge.UI(w).WaylandSurface()
+	uw := uiWindow(w)
+	if uw == nil {
+		return 0
+	}
+	return uw.WaylandSurface()
 }
 
 // Handle returns the platform's window object: an NSWindow on macOS, an HWND on Windows, an X11
-// window on Linux. It runs on the main thread.
+// window on Linux, or 0 on Wayland, in a browser, and in remote mode.
 func Handle(w *ggwd.Window) uintptr {
-	return windowbridge.UI(w).NativeHandle()
+	uw := uiWindow(w)
+	if uw == nil {
+		return 0
+	}
+	return uw.NativeHandle()
 }
 
 // AccessibilityView returns a mouse-transparent NSView owned by w on macOS, or zero elsewhere.
 // The view is valid until the window closes.
 func AccessibilityView(w *ggwd.Window) uintptr {
-	return windowbridge.UI(w).AccessibilityView()
+	uw := uiWindow(w)
+	if uw == nil {
+		return 0
+	}
+	return uw.AccessibilityView()
 }
 
 // ContentView returns the layer-backed container NSView owned by w on macOS (the window's
 // contentView, suitable for hosting native child views underneath RenderView), or 0 elsewhere.
 func ContentView(w *ggwd.Window) uintptr {
-	return windowbridge.UI(w).ContentView()
+	uw := uiWindow(w)
+	if uw == nil {
+		return 0
+	}
+	return uw.ContentView()
 }
 
 // RenderView returns the top layer-hosting render NSView owned by w on macOS, or 0 elsewhere.
 // Native child views inserted below RenderView composite behind transparent holes in the GPU surface.
 func RenderView(w *ggwd.Window) uintptr {
-	return windowbridge.UI(w).RenderView()
+	uw := uiWindow(w)
+	if uw == nil {
+		return 0
+	}
+	return uw.RenderView()
 }
 
 // SetPassThroughRects publishes logical top-left rectangles where RenderView passes hit-testing,
 // pointer movement, scroll, and cursor updates through to sibling native child views underneath.
 func SetPassThroughRects(w *ggwd.Window, rects []image.Rectangle) {
-	windowbridge.UI(w).SetPassThroughRects(rects)
+	uw := uiWindow(w)
+	if uw == nil {
+		return
+	}
+	uw.SetPassThroughRects(rects)
 }
 
 // FocusRenderView restores native keyboard focus to RenderView (e.g. when moving focus out of
 // a hosted native child view back to ggui).
 func FocusRenderView(w *ggwd.Window) {
-	windowbridge.UI(w).FocusRenderView()
+	uw := uiWindow(w)
+	if uw == nil {
+		return
+	}
+	uw.FocusRenderView()
 }
 
 // HasNativeChildFocus reports whether a hosted native child view currently holds OS keyboard focus.
 func HasNativeChildFocus(w *ggwd.Window) bool {
-	return windowbridge.UI(w).HasNativeChildFocus()
+	uw := uiWindow(w)
+	if uw == nil {
+		return false
+	}
+	return uw.HasNativeChildFocus()
 }
 
 // SetAccessibilityHandlers supplies the macOS accessibility container's children (an
@@ -156,28 +195,44 @@ func HasNativeChildFocus(w *ggwd.Window) bool {
 // screen points. Callbacks run on the main thread and must not call window methods or wait for
 // the event handler. Nil detaches them. Other platforms ignore these callbacks.
 func SetAccessibilityHandlers(w *ggwd.Window, children func() uintptr, hitTest func(x, y float64) uintptr) {
-	windowbridge.UI(w).SetAccessibilityHandlers(children, hitTest)
+	uw := uiWindow(w)
+	if uw == nil {
+		return
+	}
+	uw.SetAccessibilityHandlers(children, hitTest)
 }
 
 // SetGetObjectHandler handles Windows WM_GETOBJECT. The callback runs on the main thread and must
 // not call window methods or wait for the event handler. Return false to use the default window
 // procedure; nil removes the handler. Other platforms ignore it.
 func SetGetObjectHandler(w *ggwd.Window, f func(wparam, lparam uintptr) (uintptr, bool)) {
-	windowbridge.UI(w).SetGetObjectHandler(f)
+	uw := uiWindow(w)
+	if uw == nil {
+		return
+	}
+	uw.SetGetObjectHandler(f)
 }
 
 // MouseDownEvent returns the active initiating NSEvent for an in-progress left-button
 // press or drag on macOS while the button is still held, or 0 elsewhere.
 // It runs on the main thread.
 func MouseDownEvent(w *ggwd.Window) uintptr {
-	return windowbridge.UI(w).MouseDownEvent()
+	uw := uiWindow(w)
+	if uw == nil {
+		return 0
+	}
+	return uw.MouseDownEvent()
 }
 
 // CancelMousePress releases native pointer capture (Windows) or implicit pointer grab (X11)
 // and resets button press bookkeeping so an external OS drag session can take over cleanly.
 // It runs on the main thread.
 func CancelMousePress(w *ggwd.Window) {
-	windowbridge.UI(w).CancelMousePress()
+	uw := uiWindow(w)
+	if uw == nil {
+		return
+	}
+	uw.CancelMousePress()
 }
 
 // ExportWaylandHandle exports w's toplevel via zxdg_exporter_v2 on Wayland and
@@ -189,10 +244,11 @@ func CancelMousePress(w *ggwd.Window) {
 // On non-Wayland platforms, unmapped windows, or compositors without
 // zxdg_exporter_v2, it returns ("", noop).
 func ExportWaylandHandle(w *ggwd.Window) (handle string, release func()) {
-	if w == nil {
+	uw := uiWindow(w)
+	if uw == nil {
 		return "", func() {}
 	}
-	return windowbridge.UI(w).ExportWaylandHandle()
+	return uw.ExportWaylandHandle()
 }
 
 // StartWaylandDrag initiates a copy-only outbound Wayland drag-and-drop session
@@ -207,14 +263,15 @@ func ExportWaylandHandle(w *ggwd.Window) (handle string, release func()) {
 // (dropped=false). If StartWaylandDrag returns a non-nil error, onEnd is never
 // called.
 func StartWaylandDrag(w *ggwd.Window, offers []DragOffer, onEnd func(dropped bool)) error {
-	if w == nil {
+	uw := uiWindow(w)
+	if uw == nil {
 		return ErrUnsupported
 	}
 	uiOffers := make([]ui.DragOffer, len(offers))
 	for i, o := range offers {
 		uiOffers[i] = ui.DragOffer{MIME: o.MIME, Data: o.Data}
 	}
-	err := windowbridge.UI(w).StartWaylandDrag(uiOffers, onEnd)
+	err := uw.StartWaylandDrag(uiOffers, onEnd)
 	switch {
 	case err == nil:
 		return nil
@@ -237,8 +294,9 @@ func StartWaylandDrag(w *ggwd.Window, offers []DragOffer, onEnd func(dropped boo
 // windows, invalid tokens, or non-Wayland platforms). Note that compositors may
 // still ignore stale or policy-rejected tokens.
 func ActivateWithToken(w *ggwd.Window, token string) bool {
-	if w == nil || token == "" {
+	uw := uiWindow(w)
+	if uw == nil || token == "" {
 		return false
 	}
-	return windowbridge.UI(w).ActivateWithToken(token)
+	return uw.ActivateWithToken(token)
 }

@@ -19,6 +19,7 @@ package colormode
 import (
 	"bufio"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -170,20 +171,28 @@ func watchPortalSignals(ctx context.Context, gdbusPath string, last *ColorMode, 
 		return false
 	}
 
-	scanner := bufio.NewScanner(stdout)
-	for scanner.Scan() {
-		mode, matched := ParsePortalSettingChanged(scanner.Text())
-		if !matched {
-			continue
+	reader := bufio.NewReader(stdout)
+	for {
+		line, err := reader.ReadString('\n')
+		if line != "" {
+			line = strings.TrimRight(line, "\r\n")
+			mode, matched := ParsePortalSettingChanged(line)
+			if matched {
+				if mode == Unknown {
+					mode = SystemColorMode()
+				}
+				if mode != *last {
+					*last = mode
+					onChange(mode)
+				}
+			}
 		}
-		if mode == Unknown {
-			mode = SystemColorMode()
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			break
 		}
-		if mode == *last {
-			continue
-		}
-		*last = mode
-		onChange(mode)
 	}
 	_ = cmd.Wait()
 	return ctx.Err() != nil
@@ -227,7 +236,9 @@ func checkGSettings() ColorMode {
 	if gsettingsBinPath == "" {
 		return Unknown
 	}
-	out, err := exec.Command(gsettingsBinPath, "get", "org.gnome.desktop.interface", "color-scheme").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), portalColorSchemeTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, gsettingsBinPath, "get", "org.gnome.desktop.interface", "color-scheme").Output()
 	if err != nil {
 		return Unknown
 	}

@@ -126,7 +126,9 @@ type CloseEvent struct {
 
 // KeepOpen keeps the window open.
 func (c CloseEvent) KeepOpen() {
-	c.keepOpen()
+	if c.keepOpen != nil {
+		c.keepOpen()
+	}
 }
 
 // ClosedEvent reports that the window closed, after a CloseEvent that did not keep it open or a

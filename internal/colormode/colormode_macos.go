@@ -24,19 +24,41 @@ import (
 )
 
 var (
-	idNSApplication = objc.ID(objc.GetClass("NSApplication"))
+	idNSApplication     = objc.ID(objc.GetClass("NSApplication"))
+	idNSAutoreleasePool = objc.ID(objc.GetClass("NSAutoreleasePool"))
 
+	sel_alloc               = objc.RegisterName("alloc")
+	sel_init                = objc.RegisterName("init")
+	sel_drain               = objc.RegisterName("drain")
 	sel_effectiveAppearance = objc.RegisterName("effectiveAppearance")
 	sel_name                = objc.RegisterName("name")
 	sel_sharedApplication   = objc.RegisterName("sharedApplication")
 )
 
 func systemColorMode() ColorMode {
+	if run := mainThreadRunner.Load(); run != nil {
+		var mode ColorMode
+		var ran bool
+		(*run)(func() {
+			ran = true
+			mode = systemColorModeOnThread()
+		})
+		if ran {
+			return mode
+		}
+	}
+	return systemColorModeOnThread()
+}
+
+func systemColorModeOnThread() ColorMode {
 	// "effectiveAppearance" works from macOS 10.14. As Go 1.23 supports macOS 11, it's OK to use it.
 	//
 	// See also:
 	// * https://developer.apple.com/documentation/appkit/nsapplication/effectiveappearance?language=objc
 	// * https://go.dev/wiki/MinimumRequirements
+	pool := idNSAutoreleasePool.Send(sel_alloc).Send(sel_init)
+	defer pool.Send(sel_drain)
+
 	objcName := idNSApplication.Send(sel_sharedApplication).Send(sel_effectiveAppearance).Send(sel_name)
 	name := cstrings.NSStringToString(objcName)
 	// https://developer.apple.com/documentation/appkit/nsappearance/name-swift.struct?language=objc

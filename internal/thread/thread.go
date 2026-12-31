@@ -151,6 +151,10 @@ func (t *OSThread) NestedLoop(ctx context.Context) error {
 // SetWaiter makes Loop wait in w between calls. NestedLoop does not: it runs in the middle of
 // something that already serves the OS.
 func (t *OSThread) SetWaiter(w Waiter) {
+	if w == nil {
+		t.waiter.Store(nil)
+		return
+	}
 	t.waiter.Store(&w)
 }
 
