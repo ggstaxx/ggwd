@@ -23,7 +23,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ironpark/ggwd/internal/file"
+	"github.com/ggstaxx/ggwd/internal/file"
 )
 
 func TestFSReadDir(t *testing.T) {

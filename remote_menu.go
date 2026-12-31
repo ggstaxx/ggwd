@@ -14,7 +14,7 @@
 
 package ggwd
 
-import "github.com/ironpark/ggwd/internal/ui"
+import "github.com/ggstaxx/ggwd/internal/ui"
 
 // RemoteMenuItem describes one entry of an app's native menu bar when running under a remote
 // viewer: an action, a separator, or a submenu when Items is non-empty.

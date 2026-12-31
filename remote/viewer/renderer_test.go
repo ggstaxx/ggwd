@@ -23,10 +23,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ironpark/ggwd"
-	"github.com/ironpark/ggwd/remote"
-	"github.com/ironpark/ggwd/renderer"
-	"github.com/ironpark/ggwd/renderer/renderertest"
+	"github.com/ggstaxx/ggwd"
+	"github.com/ggstaxx/ggwd/remote"
+	"github.com/ggstaxx/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/renderer/renderertest"
 )
 
 const fakeDriver = "opaque\x00driver"

@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/ironpark/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/renderer"
 )
 
 // CheckCalls checks the exact sequence of methods and markers.

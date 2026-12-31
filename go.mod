@@ -1,4 +1,4 @@
-module github.com/ironpark/ggwd
+module github.com/ggstaxx/ggwd
 
 go 1.27.0
 

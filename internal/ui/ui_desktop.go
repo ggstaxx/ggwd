@@ -22,7 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ironpark/ggwd/internal/glfw"
+	"github.com/ggstaxx/ggwd/internal/glfw"
 )
 
 type userInterfaceImpl struct {

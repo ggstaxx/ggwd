@@ -22,7 +22,7 @@ import (
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 
-	"github.com/ironpark/ggwd/internal/cocoa"
+	"github.com/ggstaxx/ggwd/internal/cocoa"
 )
 
 // CoreFoundation constants.

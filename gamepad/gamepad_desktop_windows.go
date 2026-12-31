@@ -26,7 +26,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/ironpark/ggwd/gamepaddb"
+	"github.com/ggstaxx/ggwd/gamepaddb"
 )
 
 type dinputObjectType int

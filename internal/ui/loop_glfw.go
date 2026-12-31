@@ -25,11 +25,11 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/ironpark/ggwd/internal/colormode"
-	"github.com/ironpark/ggwd/internal/glfw"
-	"github.com/ironpark/ggwd/internal/hook"
-	"github.com/ironpark/ggwd/internal/thread"
-	"github.com/ironpark/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/internal/colormode"
+	"github.com/ggstaxx/ggwd/internal/glfw"
+	"github.com/ggstaxx/ggwd/internal/hook"
+	"github.com/ggstaxx/ggwd/internal/thread"
+	"github.com/ggstaxx/ggwd/renderer"
 )
 
 // errWindowClosed is returned by updateWindow when the window asked to close.

@@ -9,8 +9,8 @@ import (
 	"image"
 	"testing"
 
-	"github.com/ironpark/ggwd/internal/colormode"
-	"github.com/ironpark/ggwd/internal/glfw"
+	"github.com/ggstaxx/ggwd/internal/colormode"
+	"github.com/ggstaxx/ggwd/internal/glfw"
 )
 
 func TestIsWaylandPlatformDefault(t *testing.T) {

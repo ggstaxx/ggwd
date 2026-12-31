@@ -24,7 +24,7 @@ import (
 	"time"
 	"unsafe"
 
-	"github.com/ironpark/ggwd/gamepaddb"
+	"github.com/ggstaxx/ggwd/gamepaddb"
 )
 
 type nativeGamepadsIOKit struct {

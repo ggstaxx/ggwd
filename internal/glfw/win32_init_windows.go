@@ -11,8 +11,8 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/ironpark/ggwd/internal/microsoftgdk"
-	"github.com/ironpark/ggwd/internal/winver"
+	"github.com/ggstaxx/ggwd/internal/microsoftgdk"
+	"github.com/ggstaxx/ggwd/internal/winver"
 )
 
 var procMonitorFromPoint = user32.NewProc("MonitorFromPoint")

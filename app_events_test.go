@@ -6,7 +6,7 @@ package ggwd
 import (
 	"testing"
 
-	"github.com/ironpark/ggwd/internal/ui"
+	"github.com/ggstaxx/ggwd/internal/ui"
 )
 
 type eventTestWindow struct {

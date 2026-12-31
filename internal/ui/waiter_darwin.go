@@ -17,8 +17,8 @@
 package ui
 
 import (
-	"github.com/ironpark/ggwd/internal/glfw"
-	"github.com/ironpark/ggwd/internal/thread"
+	"github.com/ggstaxx/ggwd/internal/glfw"
+	"github.com/ggstaxx/ggwd/internal/thread"
 )
 
 // serveOSBetweenCalls keeps AppKit's main run loop going while a frame is drawn and presented,

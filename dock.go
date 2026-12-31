@@ -14,7 +14,7 @@
 
 package ggwd
 
-import "github.com/ironpark/ggwd/internal/ui"
+import "github.com/ggstaxx/ggwd/internal/ui"
 
 // SetDockIcon puts the app's icon in the Dock and its menu in the menu bar, or takes both out,
 // as an app that lives in the menu bar's status area does while it shows no window. Without

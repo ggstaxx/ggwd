@@ -11,8 +11,8 @@ import (
 	"io/fs"
 	"sync/atomic"
 
-	"github.com/ironpark/ggwd/internal/file"
-	"github.com/ironpark/ggwd/internal/glfw"
+	"github.com/ggstaxx/ggwd/internal/file"
+	"github.com/ggstaxx/ggwd/internal/glfw"
 )
 
 func (w *appWindow) withNativeWindow(f func(*glfw.Window)) {

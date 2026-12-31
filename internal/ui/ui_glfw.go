@@ -27,9 +27,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/ironpark/ggwd/internal/file"
-	"github.com/ironpark/ggwd/internal/glfw"
-	"github.com/ironpark/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/internal/file"
+	"github.com/ggstaxx/ggwd/internal/glfw"
+	"github.com/ggstaxx/ggwd/renderer"
 )
 
 func driverCursorModeToGLFWCursorMode(mode CursorMode) int {

@@ -5,9 +5,9 @@ package ui
 import (
 	"testing"
 
-	"github.com/ironpark/ggwd/internal/glfw"
-	"github.com/ironpark/ggwd/renderer"
-	"github.com/ironpark/ggwd/renderer/renderertest"
+	"github.com/ggstaxx/ggwd/internal/glfw"
+	"github.com/ggstaxx/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/renderer/renderertest"
 )
 
 func TestSurfaceTargetUnsetWindow(t *testing.T) {

@@ -13,7 +13,7 @@ import (
 	"github.com/ebitengine/purego/cstrings"
 	"github.com/ebitengine/purego/objc"
 
-	"github.com/ironpark/ggwd/internal/cocoa"
+	"github.com/ggstaxx/ggwd/internal/cocoa"
 )
 
 // NSScreenNumber key string for device description dictionary.

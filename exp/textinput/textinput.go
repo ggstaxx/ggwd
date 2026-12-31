@@ -54,7 +54,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"github.com/ironpark/ggwd/internal/ui"
+	"github.com/ggstaxx/ggwd/internal/ui"
 )
 
 // noReplacement is the sentinel value for [textInputState.ReplacementStartInBytes]

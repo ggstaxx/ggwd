@@ -8,7 +8,7 @@ package ui
 import (
 	"errors"
 
-	"github.com/ironpark/ggwd/internal/glfw"
+	"github.com/ggstaxx/ggwd/internal/glfw"
 )
 
 var errClipboardNotRunning = errors.New("ui: the clipboard needs the loop to run")

@@ -20,7 +20,7 @@ import (
 	"testing"
 	"unsafe"
 
-	"github.com/ironpark/ggwd/gamepad"
+	"github.com/ggstaxx/ggwd/gamepad"
 )
 
 // TestFFEffectLayout verifies that ff_effect matches the layout of the kernel's

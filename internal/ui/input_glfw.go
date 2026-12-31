@@ -17,7 +17,7 @@
 package ui
 
 import (
-	"github.com/ironpark/ggwd/internal/glfw"
+	"github.com/ggstaxx/ggwd/internal/glfw"
 )
 
 var glfwMouseButtonToMouseButton = map[glfw.MouseButton]MouseButton{

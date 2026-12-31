@@ -6,7 +6,7 @@ package ggwd_test
 import (
 	"testing"
 
-	"github.com/ironpark/ggwd"
+	"github.com/ggstaxx/ggwd"
 )
 
 // TestClipboardRoundTrip puts text on the Windows clipboard and reads it back, and then puts back

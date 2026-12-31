@@ -17,8 +17,8 @@ package gamepad_test
 import (
 	"testing"
 
-	"github.com/ironpark/ggwd/gamepad"
-	"github.com/ironpark/ggwd/gamepaddb"
+	"github.com/ggstaxx/ggwd/gamepad"
+	"github.com/ggstaxx/ggwd/gamepaddb"
 )
 
 // poll drives the tracker with one virtual gamepad snapshot and returns the events it produced.

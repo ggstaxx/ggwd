@@ -17,7 +17,7 @@ package ggwd
 import (
 	"errors"
 
-	"github.com/ironpark/ggwd/internal/ui"
+	"github.com/ggstaxx/ggwd/internal/ui"
 )
 
 // Handler receives the events of an app run by Run.

@@ -16,8 +16,18 @@ import (
 // Scan source as well, since go list on one platform misses files selected by
 // other build tags, including remote tests.
 func TestNoGGFXDependency(t *testing.T) {
-	const module = "github.com/ironpark/ggfx"
-	forbidden := func(path string) bool { return path == module || strings.HasPrefix(path, module+"/") }
+	forbiddenModules := []string{
+		"github.com/ggstaxx/ggfx",
+		"github.com/ironpark/ggfx",
+	}
+	forbidden := func(path string) bool {
+		for _, module := range forbiddenModules {
+			if path == module || strings.HasPrefix(path, module+"/") {
+				return true
+			}
+		}
+		return false
+	}
 	cmd := exec.Command("go", "list", "-m", "-f", "{{.Path}} {{with .Replace}}{{.Path}}{{end}}", "all")
 	cmd.Env = append(os.Environ(), "GOWORK=off")
 	out, err := cmd.CombinedOutput()

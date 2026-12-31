@@ -18,8 +18,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/ironpark/ggwd"
-	"github.com/ironpark/ggwd/renderer"
+	"github.com/ggstaxx/ggwd"
+	"github.com/ggstaxx/ggwd/renderer"
 )
 
 // window is the window MainWithRunLoop opens, so that a test can ask for its

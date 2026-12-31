@@ -21,8 +21,8 @@ import (
 	"io/fs"
 	"sync/atomic"
 
-	"github.com/ironpark/ggwd/internal/colormode"
-	"github.com/ironpark/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/internal/colormode"
+	"github.com/ggstaxx/ggwd/renderer"
 )
 
 // DragOffer pairs a MIME type with its payload bytes for an outbound Wayland

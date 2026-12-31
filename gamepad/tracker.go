@@ -18,7 +18,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/ironpark/ggwd/gamepaddb"
+	"github.com/ggstaxx/ggwd/gamepaddb"
 )
 
 // AxisThreshold is how far an axis must move before Tracker reports the change. Sticks rest

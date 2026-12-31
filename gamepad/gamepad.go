@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ironpark/ggwd/gamepaddb"
+	"github.com/ggstaxx/ggwd/gamepaddb"
 )
 
 type ID int

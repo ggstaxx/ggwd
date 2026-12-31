@@ -22,9 +22,9 @@ import (
 
 	_ "github.com/ebitengine/hideconsole"
 
-	"github.com/ironpark/ggwd/internal/colormode"
-	"github.com/ironpark/ggwd/internal/thread"
-	"github.com/ironpark/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/internal/colormode"
+	"github.com/ggstaxx/ggwd/internal/thread"
+	"github.com/ggstaxx/ggwd/renderer"
 )
 
 // RegularTermination represents a regular termination.

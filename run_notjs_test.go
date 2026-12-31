@@ -22,8 +22,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/ironpark/ggwd"
-	"github.com/ironpark/ggwd/internal/file"
+	"github.com/ggstaxx/ggwd"
+	"github.com/ggstaxx/ggwd/internal/file"
 )
 
 // TestDroppedFilesAbsPather ensures that the file system a desktop DropEvent carries provides

@@ -25,9 +25,9 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/ironpark/ggwd/internal/colormode"
-	"github.com/ironpark/ggwd/internal/glfw"
-	"github.com/ironpark/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/internal/colormode"
+	"github.com/ggstaxx/ggwd/internal/glfw"
+	"github.com/ggstaxx/ggwd/renderer"
 )
 
 func init() {

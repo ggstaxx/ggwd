@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ironpark/ggwd/gamepaddb"
+	"github.com/ggstaxx/ggwd/gamepaddb"
 )
 
 func TestUpdate(t *testing.T) {

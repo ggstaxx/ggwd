@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ironpark/ggwd/internal/ui"
+	"github.com/ggstaxx/ggwd/internal/ui"
 )
 
 func TestVsyncIgnored(t *testing.T) {

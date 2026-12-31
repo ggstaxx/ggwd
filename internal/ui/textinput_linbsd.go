@@ -19,7 +19,7 @@ package ui
 import (
 	"image"
 
-	"github.com/ironpark/ggwd/internal/glfw"
+	"github.com/ggstaxx/ggwd/internal/glfw"
 )
 
 // X11InputContextOnMainThread is called from the main thread.

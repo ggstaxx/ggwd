@@ -23,7 +23,7 @@ import (
 	"syscall/js"
 	"testing"
 
-	"github.com/ironpark/ggwd/internal/file"
+	"github.com/ggstaxx/ggwd/internal/file"
 )
 
 // newFakeDirEntry returns a fake FileSystemDirectoryEntry with the given child directories.

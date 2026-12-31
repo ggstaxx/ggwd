@@ -12,9 +12,9 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/ironpark/ggwd/internal/ui"
-	"github.com/ironpark/ggwd/renderer"
-	"github.com/ironpark/ggwd/renderer/renderertest"
+	"github.com/ggstaxx/ggwd/internal/ui"
+	"github.com/ggstaxx/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/renderer/renderertest"
 )
 
 // uiEvents has one of every event of internal/ui. TestEventTypesMatch fails when one is missing.

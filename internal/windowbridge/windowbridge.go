@@ -15,7 +15,7 @@
 // Package windowbridge carries to ggwd/native the window system's side of a *ggwd.Window.
 package windowbridge
 
-import "github.com/ironpark/ggwd/internal/ui"
+import "github.com/ggstaxx/ggwd/internal/ui"
 
 // UI returns the window system's window of w, a *ggwd.Window. ggwd sets it.
 var UI func(w any) ui.AppWindow

@@ -5,7 +5,7 @@
 
 package ggwd
 
-import "github.com/ironpark/ggwd/internal/ui"
+import "github.com/ggstaxx/ggwd/internal/ui"
 
 func RunOnMainThreadForTest(f func()) {
 	ui.Get().RunOnMainThread(f)

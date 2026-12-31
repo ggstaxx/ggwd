@@ -21,9 +21,9 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/ironpark/ggwd"
-	"github.com/ironpark/ggwd/internal/microsoftgdk"
-	"github.com/ironpark/ggwd/internal/ui"
+	"github.com/ggstaxx/ggwd"
+	"github.com/ggstaxx/ggwd/internal/microsoftgdk"
+	"github.com/ggstaxx/ggwd/internal/ui"
 )
 
 type textInputImpl struct {

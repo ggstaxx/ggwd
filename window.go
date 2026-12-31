@@ -18,8 +18,8 @@ import (
 	"image"
 	"math"
 
-	"github.com/ironpark/ggwd/internal/ui"
-	"github.com/ironpark/ggwd/internal/windowbridge"
+	"github.com/ggstaxx/ggwd/internal/ui"
+	"github.com/ggstaxx/ggwd/internal/windowbridge"
 )
 
 // Point is a position in device-independent pixels.

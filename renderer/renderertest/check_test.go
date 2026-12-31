@@ -1,7 +1,7 @@
 package renderertest
 
 import (
-	"github.com/ironpark/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/renderer"
 	"testing"
 )
 

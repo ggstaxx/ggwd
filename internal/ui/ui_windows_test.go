@@ -20,9 +20,9 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/ironpark/ggwd/internal/thread"
-	"github.com/ironpark/ggwd/renderer"
-	"github.com/ironpark/ggwd/renderer/renderertest"
+	"github.com/ggstaxx/ggwd/internal/thread"
+	"github.com/ggstaxx/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/renderer/renderertest"
 )
 
 func TestMonitorDPI(t *testing.T) {

@@ -19,9 +19,9 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/ironpark/ggwd"
-	"github.com/ironpark/ggwd/remote"
-	"github.com/ironpark/ggwd/remote/viewer"
+	"github.com/ggstaxx/ggwd"
+	"github.com/ggstaxx/ggwd/remote"
+	"github.com/ggstaxx/ggwd/remote/viewer"
 )
 
 func TestInput(t *testing.T) {

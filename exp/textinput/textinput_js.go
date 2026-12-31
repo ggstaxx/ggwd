@@ -19,8 +19,8 @@ import (
 	"image"
 	"syscall/js"
 
-	"github.com/ironpark/ggwd/internal/hook"
-	"github.com/ironpark/ggwd/internal/ui"
+	"github.com/ggstaxx/ggwd/internal/hook"
+	"github.com/ggstaxx/ggwd/internal/ui"
 )
 
 var document = js.Global().Get("document")

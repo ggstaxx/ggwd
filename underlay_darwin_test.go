@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"github.com/ebitengine/purego/objc"
-	"github.com/ironpark/ggwd"
-	"github.com/ironpark/ggwd/native"
+	"github.com/ggstaxx/ggwd"
+	"github.com/ggstaxx/ggwd/native"
 )
 
 func TestMacOSUnderlayContainerHierarchy(t *testing.T) {

@@ -17,8 +17,8 @@ package ggwd
 import (
 	"io/fs"
 
-	"github.com/ironpark/ggwd/internal/ui"
-	"github.com/ironpark/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/internal/ui"
+	"github.com/ggstaxx/ggwd/renderer"
 )
 
 // Event is what a Handler receives. Every event but StartEvent, WakeEvent, BackgroundFrameEvent,

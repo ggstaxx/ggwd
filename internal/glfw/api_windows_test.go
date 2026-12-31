@@ -18,7 +18,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/ironpark/ggwd/internal/glfw"
+	"github.com/ggstaxx/ggwd/internal/glfw"
 )
 
 func TestPackPoint64(t *testing.T) {

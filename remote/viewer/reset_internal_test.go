@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ironpark/ggwd"
+	"github.com/ggstaxx/ggwd"
 )
 
 func resetCounterEntries() int {

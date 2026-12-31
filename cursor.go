@@ -15,7 +15,7 @@
 package ggwd
 
 import (
-	"github.com/ironpark/ggwd/internal/ui"
+	"github.com/ggstaxx/ggwd/internal/ui"
 )
 
 // CursorMode is how a window shows the mouse cursor and reports its moves.

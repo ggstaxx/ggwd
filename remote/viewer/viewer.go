@@ -35,8 +35,8 @@ import (
 	"sync"
 	"weak"
 
-	"github.com/ironpark/ggwd"
-	"github.com/ironpark/ggwd/remote"
+	"github.com/ggstaxx/ggwd"
+	"github.com/ggstaxx/ggwd/remote"
 )
 
 // Mods returns the protocol's modifiers of m.

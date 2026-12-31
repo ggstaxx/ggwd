@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/ironpark/ggwd"
+	"github.com/ggstaxx/ggwd"
 )
 
 func TestRunRequiresRenderer(t *testing.T) {

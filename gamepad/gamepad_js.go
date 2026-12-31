@@ -19,7 +19,7 @@ import (
 	"syscall/js"
 	"time"
 
-	"github.com/ironpark/ggwd/gamepaddb"
+	"github.com/ggstaxx/ggwd/gamepaddb"
 )
 
 var (

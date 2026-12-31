@@ -15,7 +15,7 @@
 package gamepad
 
 import (
-	"github.com/ironpark/ggwd/gamepaddb"
+	"github.com/ggstaxx/ggwd/gamepaddb"
 )
 
 // Event is what [Tracker.Update] reports: one of ConnectEvent, DisconnectEvent, ButtonEvent,

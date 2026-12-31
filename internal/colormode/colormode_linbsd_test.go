@@ -21,7 +21,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/ironpark/ggwd/internal/colormode"
+	"github.com/ggstaxx/ggwd/internal/colormode"
 )
 
 func TestCheckGTKSettingsFile(t *testing.T) {

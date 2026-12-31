@@ -9,7 +9,7 @@ the drawing API and presentation.
 
 ## Choosing a renderer
 
-Pass a renderer in `ggwd.RunOptions.Renderer`. For [ggfx](https://github.com/ironpark/ggfx),
+Pass a renderer in `ggwd.RunOptions.Renderer`. For [ggfx](https://github.com/ggstaxx/ggfx),
 use [ggui/wdfx](https://pkg.go.dev/github.com/ironpark/ggui/wdfx).
 For a window that only handles events, use `renderer.None`.
 

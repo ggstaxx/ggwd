@@ -23,8 +23,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/ironpark/ggwd/remote"
-	"github.com/ironpark/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/remote"
+	"github.com/ggstaxx/ggwd/renderer"
 )
 
 // remoteWindow is one app window shown by the viewer. Its methods may be called from any

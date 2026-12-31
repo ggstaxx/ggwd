@@ -21,8 +21,8 @@ import (
 	"runtime"
 	"sync/atomic"
 
-	"github.com/ironpark/ggwd/internal/glfw"
-	"github.com/ironpark/ggwd/internal/microsoftgdk"
+	"github.com/ggstaxx/ggwd/internal/glfw"
+	"github.com/ggstaxx/ggwd/internal/microsoftgdk"
 )
 
 type windowSizeRange struct {

@@ -19,7 +19,7 @@ package gamepad
 import (
 	"time"
 
-	"github.com/ironpark/ggwd/gamepaddb"
+	"github.com/ggstaxx/ggwd/gamepaddb"
 )
 
 type nativeGamepadsImpl struct{}

@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ironpark/ggwd/gamepaddb"
+	"github.com/ggstaxx/ggwd/gamepaddb"
 )
 
 // gcControllerToAdd is a controller waiting to be registered, along with the properties read from it

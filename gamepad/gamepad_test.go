@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ironpark/ggwd/gamepad"
-	"github.com/ironpark/ggwd/gamepaddb"
+	"github.com/ggstaxx/ggwd/gamepad"
+	"github.com/ggstaxx/ggwd/gamepaddb"
 )
 
 func TestMotorMagnitude(t *testing.T) {

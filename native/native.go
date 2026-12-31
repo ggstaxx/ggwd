@@ -23,9 +23,9 @@ import (
 	"fmt"
 	"image"
 
-	"github.com/ironpark/ggwd"
-	"github.com/ironpark/ggwd/internal/ui"
-	"github.com/ironpark/ggwd/internal/windowbridge"
+	"github.com/ggstaxx/ggwd"
+	"github.com/ggstaxx/ggwd/internal/ui"
+	"github.com/ggstaxx/ggwd/internal/windowbridge"
 )
 
 // DragOffer pairs a MIME type with its payload bytes for an outbound Wayland

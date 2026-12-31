@@ -22,10 +22,10 @@ import (
 	"syscall/js"
 	"time"
 
-	"github.com/ironpark/ggwd/internal/file"
-	"github.com/ironpark/ggwd/internal/hook"
-	"github.com/ironpark/ggwd/internal/thread"
-	"github.com/ironpark/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/internal/file"
+	"github.com/ggstaxx/ggwd/internal/hook"
+	"github.com/ggstaxx/ggwd/internal/thread"
+	"github.com/ggstaxx/ggwd/renderer"
 )
 
 var (

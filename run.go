@@ -22,8 +22,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/ironpark/ggwd/internal/ui"
-	"github.com/ironpark/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/internal/ui"
+	"github.com/ggstaxx/ggwd/renderer"
 )
 
 // Termination is a special error which indicates termination without error.

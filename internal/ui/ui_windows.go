@@ -24,11 +24,11 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"github.com/ironpark/ggwd/internal/colormode"
-	"github.com/ironpark/ggwd/internal/glfw"
-	"github.com/ironpark/ggwd/internal/microsoftgdk"
-	"github.com/ironpark/ggwd/internal/winver"
-	"github.com/ironpark/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/internal/colormode"
+	"github.com/ggstaxx/ggwd/internal/glfw"
+	"github.com/ggstaxx/ggwd/internal/microsoftgdk"
+	"github.com/ggstaxx/ggwd/internal/winver"
+	"github.com/ggstaxx/ggwd/renderer"
 )
 
 var procGetSystemMetricsForDpi = user32.NewProc("GetSystemMetricsForDpi")

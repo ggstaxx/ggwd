@@ -31,6 +31,6 @@ size is available directly as `ev.Width` and `ev.Height` in physical pixels.
 
 Pass an implementation of [renderer.Renderer](../renderer/renderer.go) to
 `RunOptions.Renderer` and access its prepared surface through `ev.Surface`.
-For events alone, import `github.com/ironpark/ggwd/renderer` and call
+For events alone, import `github.com/ggstaxx/ggwd/renderer` and call
 `ggwd.Run(h, &ggwd.RunOptions{Renderer: renderer.None})`. In that mode
 `ev.Surface` is nil. Remote apps need a renderer that supports remote targets.

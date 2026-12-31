@@ -29,9 +29,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ironpark/ggwd"
-	"github.com/ironpark/ggwd/renderer"
-	"github.com/ironpark/ggwd/renderer/renderertest"
+	"github.com/ggstaxx/ggwd"
+	"github.com/ggstaxx/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/renderer/renderertest"
 )
 
 func init() {

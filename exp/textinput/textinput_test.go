@@ -17,7 +17,7 @@ package textinput_test
 import (
 	"testing"
 
-	"github.com/ironpark/ggwd/exp/textinput"
+	"github.com/ggstaxx/ggwd/exp/textinput"
 )
 
 func TestConvertUTF16CountToByteCount(t *testing.T) {

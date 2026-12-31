@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/ironpark/ggwd/native"
+	"github.com/ggstaxx/ggwd/native"
 )
 
 func TestNilWindowWaylandPortalHelpers(t *testing.T) {

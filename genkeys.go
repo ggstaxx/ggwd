@@ -242,7 +242,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/ironpark/ggwd/internal/ui"
+	"github.com/ggstaxx/ggwd/internal/ui"
 )
 
 // A Key represents a keyboard key.
@@ -355,7 +355,7 @@ const eventKeysTmpl = `{{.License}}
 package event
 
 import (
-	"github.com/ironpark/ggwd/internal/ui"
+	"github.com/ggstaxx/ggwd/internal/ui"
 )
 
 type Key = ui.Key
@@ -375,7 +375,7 @@ const uiGLFWKeysTmpl = `{{.License}}
 package ui
 
 import (
-	"github.com/ironpark/ggwd/internal/glfw"
+	"github.com/ggstaxx/ggwd/internal/glfw"
 )
 
 var uiKeyToGLFWKey = map[Key]glfw.Key{

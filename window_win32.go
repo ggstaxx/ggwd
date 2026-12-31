@@ -7,7 +7,7 @@ import (
 	"image/color"
 	"math"
 
-	"github.com/ironpark/ggwd/internal/ui"
+	"github.com/ggstaxx/ggwd/internal/ui"
 )
 
 // WindowsWindowOptions configures a local Windows window at creation.

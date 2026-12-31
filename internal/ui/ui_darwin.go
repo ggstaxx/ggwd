@@ -21,10 +21,10 @@ import (
 
 	"github.com/ebitengine/purego/objc"
 
-	"github.com/ironpark/ggwd/internal/cocoa"
-	"github.com/ironpark/ggwd/internal/colormode"
-	"github.com/ironpark/ggwd/internal/glfw"
-	"github.com/ironpark/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/internal/cocoa"
+	"github.com/ggstaxx/ggwd/internal/colormode"
+	"github.com/ggstaxx/ggwd/internal/glfw"
+	"github.com/ggstaxx/ggwd/renderer"
 )
 
 var class_GGWDWindowDelegate objc.Class

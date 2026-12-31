@@ -14,7 +14,7 @@
 
 package ui
 
-import "github.com/ironpark/ggwd/internal/colormode"
+import "github.com/ggstaxx/ggwd/internal/colormode"
 
 // RemoteMenuItem describes one entry of an app's native menu bar forwarded to a remote viewer.
 type RemoteMenuItem struct {

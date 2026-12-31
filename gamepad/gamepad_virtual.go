@@ -18,7 +18,7 @@ import (
 	"maps"
 	"time"
 
-	"github.com/ironpark/ggwd/gamepaddb"
+	"github.com/ggstaxx/ggwd/gamepaddb"
 )
 
 // VirtualGamepadState is the externally supplied state of one virtual gamepad. The raw axes and

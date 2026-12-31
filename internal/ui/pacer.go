@@ -17,7 +17,7 @@ package ui
 import (
 	"time"
 
-	"github.com/ironpark/ggwd/renderer"
+	"github.com/ggstaxx/ggwd/renderer"
 )
 
 // framePacer paces the loop when presenting does not wait for the display.

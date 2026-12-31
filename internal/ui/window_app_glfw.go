@@ -21,8 +21,8 @@ import (
 	"image"
 	"runtime"
 
-	"github.com/ironpark/ggwd/internal/glfw"
-	"github.com/ironpark/ggwd/internal/windowsystem"
+	"github.com/ggstaxx/ggwd/internal/glfw"
+	"github.com/ggstaxx/ggwd/internal/windowsystem"
 )
 
 // appWindow is an AppWindow on GLFW: what the app can do with one of its windows. Every method

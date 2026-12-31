@@ -19,7 +19,7 @@ import (
 
 	"github.com/ebitengine/purego"
 
-	"github.com/ironpark/ggwd/internal/cocoa"
+	"github.com/ggstaxx/ggwd/internal/cocoa"
 )
 
 // MainRunLoopWaiter waits in the main thread's run loop. Its source is what Wake signals: a signal

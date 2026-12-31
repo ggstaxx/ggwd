@@ -14,7 +14,7 @@
 
 package ggwd
 
-import "github.com/ironpark/ggwd/internal/ui"
+import "github.com/ggstaxx/ggwd/internal/ui"
 
 // PlatformCapabilities describes window-management features supported by the
 // active display backend.

@@ -21,7 +21,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/ironpark/ggwd/internal/ui"
+	"github.com/ggstaxx/ggwd/internal/ui"
 )
 
 // TestMonitorPositionAndWindowPositionMeet tests that a monitor's corner plus a position on it is

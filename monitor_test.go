@@ -19,8 +19,8 @@ package ggwd_test
 import (
 	"testing"
 
-	"github.com/ironpark/ggwd"
-	etesting "github.com/ironpark/ggwd/internal/testing"
+	"github.com/ggstaxx/ggwd"
+	etesting "github.com/ggstaxx/ggwd/internal/testing"
 )
 
 func TestMonitorIDsTellMonitorsApart(t *testing.T) {

@@ -16,7 +16,7 @@
 
 package ui
 
-import "github.com/ironpark/ggwd/internal/thread"
+import "github.com/ggstaxx/ggwd/internal/thread"
 
 // serveOSBetweenCalls does nothing where no other view needs the thread.
 func serveOSBetweenCalls(thread.Thread) {}

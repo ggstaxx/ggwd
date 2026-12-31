@@ -3,7 +3,7 @@
 
 package ggwd
 
-import "github.com/ironpark/ggwd/internal/ui"
+import "github.com/ggstaxx/ggwd/internal/ui"
 
 // ClipboardText returns the text on the system clipboard: the CLIPBOARD
 // selection on X11, the general pasteboard on macOS and the Unicode text on

@@ -6,7 +6,7 @@ package glfw
 import (
 	"github.com/ebitengine/purego/objc"
 
-	"github.com/ironpark/ggwd/internal/cocoa"
+	"github.com/ggstaxx/ggwd/internal/cocoa"
 )
 
 // A window whose title bar is hidden keeps its frame, its shadow and its traffic lights, but its

@@ -18,8 +18,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ironpark/ggwd"
-	"github.com/ironpark/ggwd/native"
+	"github.com/ggstaxx/ggwd"
+	"github.com/ggstaxx/ggwd/native"
 )
 
 // Poller polls the gamepads for a ggwd app. It reads them on the main thread, through
