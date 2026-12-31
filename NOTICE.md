@@ -1,11 +1,29 @@
 # Notice
 
+## Ebitengine
+
+https://github.com/hajimehoshi/ebiten
+
+ggwd includes code derived from Ebitengine at tag `v2.10.2` (commit
+`221aa13ad037b558416c5b8db12c0b6142d70538`), licensed under the Apache License,
+Version 2.0 (see `LICENSE`).
+
+```
+Copyright Hajime Hoshi
+Copyright The Ebiten Authors
+Copyright The Ebitengine Authors
+```
+
+---
+
 `gamepad`, `gamepaddb`, `Chord`, `Keyboard` and `Mods` come from
-[ggip](https://github.com/ironpark/ggip), which took them from ggfx and
+[ggip](https://github.com/ironpark/ggip), which took them from
+[ggfx](https://github.com/ggstaxx/ggfx) and
 [ggui](https://github.com/ironpark/ggui). `gamepaddb/gamecontrollerdb*.txt` come from
 [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB), under the zlib license.
 
-Ebitengine bundles the following third-party libraries. Their licenses are reproduced below.
+ggwd also retains notices for third-party libraries bundled from Ebitengine.
+Their licenses are reproduced below.
 
 ## GLFW
 
@@ -133,42 +151,5 @@ LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
 DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
 THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-```
-
-## oksvg
-
-https://github.com/srwiley/oksvg
-
-
-```
-BSD 3-Clause License
-
-Copyright (c) 2018, Steven R Wiley
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-* Redistributions of source code must retain the above copyright notice, this
-  list of conditions and the following disclaimer.
-
-* Redistributions in binary form must reproduce the above copyright notice,
-  this list of conditions and the following disclaimer in the documentation
-  and/or other materials provided with the distribution.
-
-* Neither the name of the copyright holder nor the names of its
-  contributors may be used to endorse or promote products derived from
-  this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
-FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```

@@ -1,10 +1,12 @@
 # Fork notice
 
 ggwd is the window system of [ggui](https://github.com/ironpark/ggui), split out of
-[ggfx](https://github.com/ironpark/ggfx), which is itself a fork of
-[Ebitengine](https://github.com/hajimehoshi/ebiten) at tag `v2.10.2`. The window code here is
+[ggfx](https://github.com/ggstaxx/ggfx), which is itself a fork of
+[Ebitengine](https://github.com/hajimehoshi/ebiten) at tag `v2.10.2` (commit
+`221aa13ad037b558416c5b8db12c0b6142d70538`). The window code here is
 Ebitengine's `internal/ui`, `internal/glfw` and the root package's window API, changed as below.
-The application supplies a renderer through `ggwd/renderer`. The history before the split is in ggfx.
+The application supplies a renderer through `ggwd/renderer`. Upstream history before the fork
+is in Ebitengine, and the renderer history after the fork is in ggfx.
 
 Upstream commits to `internal/ui` and `internal/glfw` are cherry-picked here with their paths
 rewritten; they are not expected to merge cleanly.
@@ -19,10 +21,20 @@ ggfxinput's gamepad poller is `gamepad.Poller`.
 
 ## Names
 
-The build tags are `ggwdsinglethread` and `ggwdxlibcheck`, and Ebitengine's still work. The
+The build tags are `ggwdsinglethread`, `ggwdxlibcheck`, `ggwdwlcheck`, and `ggwd_remote`, and
+Ebitengine's `ebitenginesinglethread` and `ebitenginexlibcheck` still work. The
 Objective-C classes and the browser's elements ggwd registers are named for ggwd, not
 Ebitengine, and the default X11 `WM_CLASS` is the executable's name rather than
 `Ebitengine-Application`. The browser's options are `RunOptions.Browser`.
+
+## Pure-Go Linux/BSD backends and remote backend
+
+On Linux, FreeBSD, and NetBSD, ggwd runs without `cgo` by loading `libwayland-client.so.0` and
+`libX11.so.6` through `purego`. Native Wayland (`xdg-shell`, `fractional-scale-v1`, `viewporter`,
+`zxdg-decoration-v1`, `zwp-text-input-v3`, `wl_data_device`, and a procedural CSD fallback) is
+preferred on Wayland sessions, with automatic fallback to X11. Building with `-tags ggwd_remote`
+enables a process-separated remote backend (`remote/`, `remote/viewer`) that forwards windows,
+input, menus, and presentation over a socket and shared memory without opening a local display.
 
 ## A hidden window renders
 
@@ -152,6 +164,4 @@ callback pass a `float64`, as each system's scale is worked out in one.
   no ibus or fcitx ran against it.
 - The `!android && !ios && !js && !nintendosdk && !playstation5` build
   constraint is still spelled out across `internal/ui`, where `!js` would do.
-- The deprecated v2.1 key aliases (`KeyDown`, `Key0`, ...) that `genkeys.go`
-  emits into `keys.go`.
 
