@@ -98,10 +98,9 @@ var (
 )
 
 func _ImmAssociateContext(hwnd windows.HWND, hIMC uintptr) (uintptr, error) {
-	r, _, e := procImmAssociateContext.Call(uintptr(hwnd), hIMC)
-	if e != nil && !errors.Is(e, windows.ERROR_SUCCESS) {
-		return 0, fmt.Errorf("ui: ImmAssociateContext failed: error code: %w", e)
-	}
+	// ImmAssociateContext returns the previous HIMC (which may legitimately be 0) and does
+	// not clear GetLastError on success.
+	r, _, _ := procImmAssociateContext.Call(uintptr(hwnd), hIMC)
 	return r, nil
 }
 
@@ -163,12 +162,9 @@ func _GetKeyState(nVirtKey int) int16 {
 }
 
 func _DwmSetWindowAttribute(hwnd windows.HWND, dwAttribute uint32, pvAttribute unsafe.Pointer, cbAttribute uint32) error {
-	r, _, e := procDwmSetWindowAttribute.Call(uintptr(hwnd), uintptr(dwAttribute), uintptr(pvAttribute), uintptr(cbAttribute))
+	r, _, _ := procDwmSetWindowAttribute.Call(uintptr(hwnd), uintptr(dwAttribute), uintptr(pvAttribute), uintptr(cbAttribute))
 	if uint32(r) != uint32(windows.S_OK) {
-		if e != nil && !errors.Is(e, windows.ERROR_SUCCESS) {
-			return fmt.Errorf("ui: DwmSetWindowAttribute failed: error code: %w", e)
-		}
-		return fmt.Errorf("ui: DwmSetWindowAttribute failed: HRESULT(%d)", uint32(r))
+		return fmt.Errorf("ui: DwmSetWindowAttribute failed: HRESULT(%#x)", uint32(r))
 	}
 	return nil
 }
@@ -191,14 +187,22 @@ type _ITaskbarList_Vtbl struct {
 	SetActiveAlt uintptr
 }
 
-func (i *_ITaskbarList) DeleteTab(hwnd windows.HWND) error {
-	r, _, _ := syscall.Syscall(i.vtbl.DeleteTab, 2, uintptr(unsafe.Pointer(i)), uintptr(hwnd), 0)
+func (i *_ITaskbarList) HrInit() error {
+	r, _, _ := syscall.SyscallN(i.vtbl.HrInit, uintptr(unsafe.Pointer(i)))
 	if uint32(r) != uint32(windows.S_OK) {
-		return fmt.Errorf("ui: ITaskbarList::DeleteTab failed: HRESULT(%d)", uint32(r))
+		return fmt.Errorf("ui: ITaskbarList::HrInit failed: HRESULT(%#x)", uint32(r))
+	}
+	return nil
+}
+
+func (i *_ITaskbarList) DeleteTab(hwnd windows.HWND) error {
+	r, _, _ := syscall.SyscallN(i.vtbl.DeleteTab, uintptr(unsafe.Pointer(i)), uintptr(hwnd))
+	if uint32(r) != uint32(windows.S_OK) {
+		return fmt.Errorf("ui: ITaskbarList::DeleteTab failed: HRESULT(%#x)", uint32(r))
 	}
 	return nil
 }
 
 func (i *_ITaskbarList) Release() {
-	_, _, _ = syscall.Syscall(i.vtbl.Release, 1, uintptr(unsafe.Pointer(i)), 0, 0)
+	_, _, _ = syscall.SyscallN(i.vtbl.Release, uintptr(unsafe.Pointer(i)))
 }

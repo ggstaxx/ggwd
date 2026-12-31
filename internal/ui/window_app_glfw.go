@@ -38,8 +38,12 @@ var _ AppWindow = (*appWindow)(nil)
 // RunApp runs the app until it returns RegularTermination, an error, or closes its last window.
 func (u *UserInterface) RunApp(app App, options *RunOptions) error {
 	if u.startRemote() {
-		return u.remote.runApp(app, options)
+		return u.remoteBackend().runApp(app, options)
 	}
+	if u.isTerminated() {
+		return errors.New("ui: RunApp can be called only once in a process")
+	}
+	u.discardPendingRemoteMenuState()
 	if !windowsystem.Available() {
 		return errors.New("ui: no window system is available")
 	}
@@ -66,8 +70,8 @@ func (u *UserInterface) RunApp(app App, options *RunOptions) error {
 // NewWindow creates a window for the app with the given handle attached. It can be called only
 // while RunApp runs, from the goroutine handling the events.
 func (u *UserInterface) NewWindow(o *WindowOptions, handle any) (AppWindow, error) {
-	if u.remote != nil {
-		return u.remote.newWindow(o, handle)
+	if rb := u.remoteBackend(); rb != nil {
+		return rb.newWindow(o, handle)
 	}
 	if u.app == nil || !u.isRunning() {
 		return nil, errors.New("ui: NewWindow can be called only while RunApp runs")
@@ -125,6 +129,7 @@ func (u *UserInterface) NewWindow(o *WindowOptions, handle any) (AppWindow, erro
 }
 
 func (w *appWindow) Close() {
+	w.backend.closing.Store(true)
 	w.backend.call(func() error {
 		return w.backend.window.SetShouldClose(true)
 	})
@@ -273,6 +278,13 @@ func (w *appWindow) SetTrafficLights(x, y int, set bool) {
 
 func (w *appWindow) StartDrag() {
 	b := w.backend
+	if b.ui.renderOnMainThread {
+		b.call(func() error {
+			b.window.StartDrag()
+			return nil
+		})
+		return
+	}
 	// The drag runs on the main thread until the button is let go, so the caller does not
 	// wait for it.
 	go b.call(func() error {
@@ -364,6 +376,9 @@ func (w *appWindow) CursorShape() CursorShape {
 
 func (w *appWindow) SetCursorShape(shape CursorShape) {
 	b := w.backend
+	if b.snapshot.Load() == nil {
+		return
+	}
 	if CursorShape(b.cursorShape.Swap(int32(shape))) == shape {
 		return
 	}

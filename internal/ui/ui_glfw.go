@@ -73,12 +73,17 @@ type glfwBackend struct {
 	// closed reports whether the window was destroyed.
 	closed bool
 
+	// closing is set by Close() so the loop goroutine skips rendering/updating the window
+	// if it was closed during dispatchEvents.
+	closing atomic.Bool
+
 	lastDeviceScaleFactor float64
 
 	initUnfocused bool
 
-	// bufferOnceSwapped must be accessed from the main thread.
+	// bufferOnceSwapped and windowShown must be accessed from the main thread.
 	bufferOnceSwapped bool
+	windowShown       bool
 
 	// userVisible tracks the runtime window visibility requested by the app
 	// (initialized from settings.isInitWindowVisible and updated by setWindowVisible).
@@ -155,6 +160,9 @@ type glfwBackend struct {
 
 	// immContext is used only in Windows.
 	immContext uintptr
+
+	// darwinDelegate is the retained GGWDWindowDelegate on macOS.
+	darwinDelegate uintptr
 }
 
 const (
@@ -698,6 +706,7 @@ func (u *glfwBackend) registerWindowFramebufferSizeCallback() error {
 			}
 
 			u.report(ww, wh, s)
+			_ = u.takeSnapshot()
 
 			// While the window is being resized on macOS or Windows, the OS traps the main
 			// thread in an event-handling loop and the loop cannot proceed. Render a frame
@@ -740,6 +749,10 @@ func (u *glfwBackend) forceUpdateFrameDuringPollEvents(screenWidth, screenHeight
 	}
 
 	if !u.bufferOnceSwapped {
+		return
+	}
+
+	if u.ui.error() != nil {
 		return
 	}
 
@@ -1026,12 +1039,20 @@ func (u *glfwBackend) updateIconIfNeeded() error {
 	if imgs == nil {
 		return nil
 	}
+	// Skip expensive pixel copies while the window is closed or fullscreen.
+	snap := u.snapshot.Load()
+	if snap == nil || snap.fullscreen {
+		return nil
+	}
 
 	var newImgs []image.Image
 	if len(*imgs) > 0 {
-		newImgs = make([]image.Image, len(*imgs))
+		newImgs = make([]image.Image, 0, len(*imgs))
 	}
-	for i, img := range *imgs {
+	for _, img := range *imgs {
+		if img == nil {
+			continue
+		}
 		// TODO: If img is not *ebiten.Image, this converting is not necessary.
 		// However, this package cannot refer *ebiten.Image due to the package
 		// dependencies.
@@ -1043,7 +1064,7 @@ func (u *glfwBackend) updateIconIfNeeded() error {
 				rgba.Set(i, j, img.At(i, j))
 			}
 		}
-		newImgs[i] = rgba
+		newImgs = append(newImgs, rgba)
 	}
 
 	// Catch a possible error at 'At' (#2647).
@@ -1517,9 +1538,11 @@ func (u *glfwBackend) maximizeWindow() error {
 		return nil
 	}
 
-	// On Linux/UNIX, maximizing might not finish even though Maximize returns. Just wait for its finish.
+	// On Linux/UNIX, maximizing might not finish even though Maximize returns. Just wait for its finish,
+	// with a timeout so WMs or window modes that decline maximize never freeze the main thread.
 	// Do not check this in the fullscreen since apparently the condition can never be true.
-	for {
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
 		a, err := u.window.GetAttrib(glfw.Maximized)
 		if err != nil {
 			return err
@@ -1530,6 +1553,7 @@ func (u *glfwBackend) maximizeWindow() error {
 		if err := glfw.PollEvents(); err != nil {
 			return err
 		}
+		time.Sleep(time.Second / 60)
 	}
 
 	return nil
@@ -1583,10 +1607,12 @@ func (u *glfwBackend) restoreWindow() error {
 		return nil
 	}
 
-	// On Linux/UNIX, restoring might not finish even though Restore returns (#1608). Just wait for its finish.
+	// On Linux/UNIX, restoring might not finish even though Restore returns (#1608). Just wait for its finish,
+	// with a timeout so WMs that ignore restore never freeze the main thread.
 	// On macOS, the restoring state might be the same as the maximized state. Skip this.
 	if runtime.GOOS != "darwin" {
-		for {
+		deadline := time.Now().Add(time.Second)
+		for time.Now().Before(deadline) {
 			maximized, err := u.window.GetAttrib(glfw.Maximized)
 			if err != nil {
 				return err

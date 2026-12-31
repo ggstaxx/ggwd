@@ -15,8 +15,8 @@ var errClipboardNotRunning = errors.New("ui: the clipboard needs the loop to run
 
 // ClipboardText returns the text on the system clipboard.
 func (u *UserInterface) ClipboardText() (string, error) {
-	if u.remote != nil {
-		return u.remote.clipboardText()
+	if rb := u.remoteBackend(); rb != nil {
+		return rb.clipboardText()
 	}
 	text, err := "", errClipboardNotRunning
 	u.RunOnMainThread(func() { text, err = glfw.GetClipboardString() })
@@ -29,8 +29,8 @@ func (u *UserInterface) ClipboardText() (string, error) {
 
 // SetClipboardText puts text on the system clipboard.
 func (u *UserInterface) SetClipboardText(text string) error {
-	if u.remote != nil {
-		return u.remote.setClipboardText(text)
+	if rb := u.remoteBackend(); rb != nil {
+		return rb.setClipboardText(text)
 	}
 	err := errClipboardNotRunning
 	// The clipboard belongs to the process, not to the window the call names.
@@ -41,7 +41,7 @@ func (u *UserInterface) SetClipboardText(text string) error {
 // ClipboardData returns the system clipboard as the first of the MIME types
 // mimes it holds, and that type, or no type when it holds none of them.
 func (u *UserInterface) ClipboardData(mimes []string) ([]byte, string, error) {
-	if u.remote != nil {
+	if u.remoteBackend() != nil {
 		return nil, "", errors.ErrUnsupported
 	}
 	var data []byte

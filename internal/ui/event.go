@@ -272,7 +272,9 @@ type CloseEvent struct {
 
 // KeepOpen keeps the window open.
 func (c CloseEvent) KeepOpen() {
-	*c.keepOpen = true
+	if c.keepOpen != nil {
+		*c.keepOpen = true
+	}
 }
 
 // KeyEvent reports a key press or release. Repeat is set for the presses the OS generates while
@@ -449,7 +451,7 @@ func (u *UserInterface) runBackgroundFrame() (err error) {
 	}
 	defer func() {
 		if endErr := f.End(); endErr != nil {
-			err = endErr
+			err = errors.Join(err, endErr)
 		}
 	}()
 	return u.app.HandleEvent(BackgroundFrameEvent{})
@@ -550,7 +552,6 @@ func (c *eventContext) renderFrame(r renderer.Renderer, screenWidth, screenHeigh
 	if !force && !c.frameRequested.Load() {
 		return false, nil
 	}
-	c.frameRequested.Store(false)
 
 	f, err := r.BeginFrame()
 	if err != nil {
@@ -559,13 +560,14 @@ func (c *eventContext) renderFrame(r renderer.Renderer, screenWidth, screenHeigh
 	defer func() {
 		if renderErr := f.End(); renderErr != nil {
 			ran = false
-			err = renderErr
+			err = errors.Join(err, renderErr)
 		}
 	}()
 
 	if !f.Prepare(c.surface, screenWidth, screenHeight) {
 		return false, nil
 	}
+	c.frameRequested.Store(false)
 	if err := c.app.HandleEvent(FrameEvent{
 		Window: c.window, Width: screenWidth, Height: screenHeight, Scale: deviceScaleFactor, Surface: c.surface,
 	}); err != nil {
@@ -583,8 +585,11 @@ func (c *eventContext) forceUpdateFrame(screenWidth, screenHeight int, deviceSca
 	if err != nil {
 		return err
 	}
+	if !needsSwapBuffers {
+		return nil
+	}
 	// The forced frame is presented between the loop's own, and is paced by them.
-	if err := ui.pacer.flushCommandsAndWait(ui.renderer, needsSwapBuffers, 0); err != nil {
+	if err := ui.pacer.flushCommandsAndWait(ui.renderer, true, 0); err != nil {
 		return err
 	}
 	return ui.renderer.FinishForcedFrame()

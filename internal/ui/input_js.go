@@ -178,6 +178,9 @@ func (u *UserInterface) pushInputEvent(e js.Value) {
 }
 
 func isKeyString(str string) bool {
+	if str == "" {
+		return false
+	}
 	// From https://www.w3.org/TR/uievents-key/#keys-unicode,
 	//
 	//     A key string is a string containing a 0 or 1 non-control characters
@@ -198,7 +201,7 @@ func isKeyString(str string) bool {
 			}
 			continue
 		}
-		if !unicode.Is(unicode.Mc, r) {
+		if !unicode.Is(unicode.Mc, r) && !unicode.Is(unicode.Mn, r) {
 			return false
 		}
 	}

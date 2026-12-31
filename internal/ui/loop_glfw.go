@@ -62,7 +62,10 @@ func (u *UserInterface) runMultiThread(options *RunOptions, initMain func() erro
 			return callErr
 		}
 		if initErr != nil {
-			return errors.Join(initErr, u.renderer.Stop())
+			if u.rendererStarted {
+				return errors.Join(initErr, u.renderer.Stop())
+			}
+			return initErr
 		}
 		serveOSBetweenCalls(u.mainThread)
 
@@ -81,7 +84,10 @@ func (u *UserInterface) runSingleThread(options *RunOptions, initMain func() err
 	u.renderOnMainThread = true
 
 	if err := initMain(); err != nil {
-		return errors.Join(err, u.renderer.Stop())
+		if u.rendererStarted {
+			return errors.Join(err, u.renderer.Stop())
+		}
+		return err
 	}
 
 	if err := u.loopFrames(start); err != nil {
@@ -110,6 +116,7 @@ func (u *UserInterface) initGraphicsOnMainThread(options *RunOptions) error {
 
 	setApplePressAndHoldEnabled(options.ApplePressAndHoldEnabled)
 
+	u.rendererStarted = true
 	needs, err := u.renderer.Start(renderer.Env{SingleThread: u.renderOnMainThread, MainThread: u.runOnMainThread})
 	if err != nil {
 		return err
@@ -162,7 +169,21 @@ func (u *UserInterface) createGLContextWindow() error {
 // options, creates
 // the GLFW window, its surface and its callbacks. It must be called on the main thread after
 // initGraphicsOnMainThread.
-func (u *glfwBackend) createWindowOnMainThread() error {
+func (u *glfwBackend) createWindowOnMainThread() (err error) {
+	defer func() {
+		if err != nil {
+			if u.surface != nil {
+				u.surface.Release()
+				u.surface = nil
+				u.context.setSurface(nil)
+			}
+			if u.window != nil {
+				u.beforeWindowDestroy()
+				_ = u.window.Destroy()
+				u.window = nil
+			}
+		}
+	}()
 	run := u.ui.runOptions
 	if err := glfw.WindowHint(glfw.AutoIconify, glfw.False); err != nil {
 		return err
@@ -367,6 +388,7 @@ func (u *glfwBackend) destroyWindowOnMainThread() error {
 		return nil
 	}
 	u.closed = true
+	u.beforeWindowDestroy()
 	if err := u.window.Destroy(); err != nil {
 		return err
 	}
@@ -384,11 +406,22 @@ func (u *glfwBackend) destroyWindowOnMainThread() error {
 
 func (u *UserInterface) loopFrames(start func() error) (err error) {
 	u.setRunning(true)
+	if runtime.GOOS == "darwin" {
+		colormode.SetMainThreadRunner(u.RunOnMainThread)
+	}
 	colorCtx, cancelColorWatch := stdcontext.WithCancel(stdcontext.Background())
-	defer cancelColorWatch()
-	go u.watchSystemColorMode(colorCtx)
+	colorDone := make(chan struct{})
+	go func() {
+		defer close(colorDone)
+		u.watchSystemColorMode(colorCtx)
+	}()
 	defer func() {
+		cancelColorWatch()
+		if runtime.GOOS == "darwin" {
+			colormode.SetMainThreadRunner(nil)
+		}
 		u.setRunning(false)
+		<-colorDone
 		if termErr := u.renderer.Stop(); termErr != nil {
 			err = errors.Join(err, termErr)
 		}
@@ -429,7 +462,15 @@ func (u *UserInterface) pumpEvents() error {
 	}
 	waitingForFrameCallback := false
 	for _, w := range u.windows {
+		if sc, _ := w.window.ShouldClose(); sc {
+			return glfw.PollEvents()
+		}
 		userVisible := w.userVisible.Load()
+		// A newly presented visible window still needs one iteration so updateWindow can run
+		// showWindowOnce / darwinInitOnce even if the first FrameEvent did not request another frame.
+		if w.bufferOnceSwapped && w.settings.isInitWindowVisible() && userVisible && !w.windowShown {
+			return glfw.PollEvents()
+		}
 		offscreenTarget := !w.settings.isInitWindowVisible() && !userVisible
 		if !userVisible && !offscreenTarget {
 			// A visible window hidden at runtime skips rendering without consuming
@@ -439,6 +480,14 @@ func (u *UserInterface) pumpEvents() error {
 		needsWork := w.context.wantsFrame() || (!w.bufferOnceSwapped && userVisible)
 		if !needsWork {
 			continue
+		}
+		if w.bufferOnceSwapped && userVisible {
+			visible, _ := w.window.GetAttrib(glfw.Visible)
+			iconified, _ := w.window.GetAttrib(glfw.Iconified)
+			occluded, _ := w.isWindowOccluded()
+			if visible == glfw.False || iconified == glfw.True || occluded {
+				continue
+			}
 		}
 		if isWaylandPlatform() && userVisible && !w.canPresent() {
 			if w.isMapped() && !w.isSuspended() {
@@ -514,6 +563,7 @@ func (u *glfwBackend) updateWindow() (screenWidth, screenHeight int, err error) 
 	if u.bufferOnceSwapped && u.settings.isInitWindowVisible() && u.userVisible.Load() {
 		var err error
 		u.showWindowOnce.Do(func() {
+			u.windowShown = true
 			// Show the window after first buffer swap to avoid flash of white especially on Windows.
 			if err = u.window.Show(); err != nil {
 				return
@@ -610,29 +660,6 @@ func (u *UserInterface) updateFrame() error {
 				}
 			}
 
-			visible, e := w.window.GetAttrib(glfw.Visible)
-			if e != nil {
-				err = e
-				return
-			}
-			occluded, e := w.isWindowOccluded()
-			if e != nil && !errors.Is(e, errors.ErrUnsupported) {
-				err = e
-				return
-			}
-			userVisible := w.userVisible.Load()
-			basePresent := shouldPresentFrame(visible == glfw.True && !occluded, w.bufferOnceSwapped, userVisible)
-			present := basePresent
-			if isWaylandPlatform() {
-				present = present && w.canPresent()
-			}
-			// A window created hidden and still hidden is an offscreen rendering target:
-			// run its frames and skip the buffer swap alone. A visible window hidden at
-			// runtime or by the OS (occluded, iconified, suspended, or awaiting a Wayland
-			// frame callback) skips the frame altogether without consuming its frame request.
-			offscreenTarget := !w.settings.isInitWindowVisible() && !userVisible
-			render := present || offscreenTarget
-
 			sw, sh, e := w.updateWindow()
 			if e == nil {
 				// Catches every change of size and position the callbacks did not report.
@@ -655,6 +682,34 @@ func (u *UserInterface) updateFrame() error {
 				err = e
 				return
 			}
+
+			visible, e := w.window.GetAttrib(glfw.Visible)
+			if e != nil {
+				err = e
+				return
+			}
+			iconified, e := w.window.GetAttrib(glfw.Iconified)
+			if e != nil {
+				err = e
+				return
+			}
+			occluded, e := w.isWindowOccluded()
+			if e != nil && !errors.Is(e, errors.ErrUnsupported) {
+				err = e
+				return
+			}
+			userVisible := w.userVisible.Load()
+			basePresent := shouldPresentFrame(visible == glfw.True && iconified == glfw.False && !occluded, w.bufferOnceSwapped, userVisible)
+			present := basePresent
+			if isWaylandPlatform() {
+				present = present && w.canPresent()
+			}
+			// A window created hidden and still hidden is an offscreen rendering target:
+			// run its frames and skip the buffer swap alone. A visible window hidden at
+			// runtime or by the OS (occluded, iconified, suspended, or awaiting a Wayland
+			// frame callback) skips the frame altogether without consuming its frame request.
+			offscreenTarget := !w.settings.isInitWindowVisible() && !userVisible
+			render := present || offscreenTarget
 
 			// Ignore Wayland's transient frame-callback pacing (canPresent) when deciding
 			// whether a window is actively drawable, so normal animations do not trim caches.
@@ -753,6 +808,9 @@ func (u *UserInterface) updateFrame() error {
 
 	// Apply the icons that could not be applied yet, like in fullscreen.
 	for _, f := range frames {
+		if f.window.closing.Load() {
+			continue
+		}
 		if err := f.window.updateIconIfNeeded(); err != nil {
 			return err
 		}
@@ -767,7 +825,7 @@ func (u *UserInterface) updateFrame() error {
 		// A frame that cannot be rendered keeps its request for a later iteration. So does one
 		// whose window the app resized while its events were dispatched: the size gathered for it
 		// is stale, and the frame would be drawn at the old size and use up the request.
-		if !f.render || !f.window.context.wantsFrame() || f.window.sizeChanged.Load() {
+		if !f.render || f.window.closing.Load() || !f.window.context.wantsFrame() || f.window.sizeChanged.Load() {
 			continue
 		}
 		ran, err := f.window.context.renderFrame(u.renderer, f.screenWidth, f.screenHeight, f.deviceScaleFactor, false)
@@ -823,8 +881,8 @@ func (u *UserInterface) updateFrame() error {
 	}
 
 	// When a window is not focused or in another space, SwapBuffers might return immediately and CPU might be busy.
-	// Mitigate this by sleeping (#982, #2521).
-	if unfocused {
+	// Mitigate this by sleeping (#982, #2521), only when a frame was actually presented.
+	if unfocused && needsSwapBuffers {
 		const wait = time.Second / 60
 		now := time.Now()
 		if next := u.unfocusedNextWake.Add(wait); next.After(now) {

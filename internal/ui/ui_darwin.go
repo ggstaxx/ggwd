@@ -18,6 +18,7 @@ package ui
 
 import (
 	"reflect"
+	"sync"
 
 	"github.com/ebitengine/purego/objc"
 
@@ -27,94 +28,105 @@ import (
 	"github.com/ggstaxx/ggwd/renderer"
 )
 
-var class_GGWDWindowDelegate objc.Class
+var (
+	class_GGWDWindowDelegate objc.Class
+	ggwdWindowDelegateOnce   sync.Once
+	ggwdWindowDelegateErr    error
+)
 
 func (u *UserInterface) initializePlatform() error {
-	pushResizableState := func(id, win objc.ID) {
-		window := cocoa.NSWindow{ID: win}
-		id.Send(sel_setOrigResizable, window.StyleMask()&cocoa.NSWindowStyleMaskResizable != 0)
-		if !cocoa.Send[bool](id, sel_isOrigResizable) {
-			window.SetStyleMask(window.StyleMask() | cocoa.NSWindowStyleMaskResizable)
-		}
-	}
-	popResizableState := func(id, win objc.ID) {
-		if !cocoa.Send[bool](id, sel_isOrigResizable) {
+	ggwdWindowDelegateOnce.Do(func() {
+		pushResizableState := func(id, win objc.ID) {
 			window := cocoa.NSWindow{ID: win}
-			window.SetStyleMask(window.StyleMask() & ^uint(cocoa.NSWindowStyleMaskResizable))
+			id.Send(sel_setOrigResizable, window.StyleMask()&cocoa.NSWindowStyleMaskResizable != 0)
+			if !cocoa.Send[bool](id, sel_isOrigResizable) {
+				window.SetStyleMask(window.StyleMask() | cocoa.NSWindowStyleMaskResizable)
+			}
 		}
-		id.Send(sel_setOrigResizable, false)
-	}
-	d, err := objc.RegisterClass(
-		"GGWDWindowDelegate",
-		objc.GetClass("NSObject"),
-		[]*objc.Protocol{objc.GetProtocol("NSWindowDelegate")},
-		[]objc.FieldDef{
-			{
-				Name:      "origDelegate",
-				Type:      reflect.TypeFor[objc.ID](),
-				Attribute: objc.ReadWrite,
-			},
-			{
-				Name:      "origResizable",
-				Type:      reflect.TypeFor[bool](),
-				Attribute: objc.ReadWrite,
-			},
-		},
-		[]objc.MethodDef{
-			{
-				Cmd: sel_initWithOrigDelegate,
-				Fn: func(id objc.ID, cmd objc.SEL, origDelegate objc.ID) objc.ID {
-					self := id.SendSuper(sel_init)
-					if self != 0 {
-						id.Send(sel_setOrigDelegate, origDelegate)
-					}
-					return self
+		popResizableState := func(id, win objc.ID) {
+			if !cocoa.Send[bool](id, sel_isOrigResizable) {
+				window := cocoa.NSWindow{ID: win}
+				window.SetStyleMask(window.StyleMask() & ^uint(cocoa.NSWindowStyleMaskResizable))
+			}
+			id.Send(sel_setOrigResizable, false)
+		}
+		d, err := objc.RegisterClass(
+			"GGWDWindowDelegate",
+			objc.GetClass("NSObject"),
+			[]*objc.Protocol{objc.GetProtocol("NSWindowDelegate")},
+			[]objc.FieldDef{
+				{
+					Name:      "origDelegate",
+					Type:      reflect.TypeFor[objc.ID](),
+					Attribute: objc.ReadWrite,
+				},
+				{
+					Name:      "origResizable",
+					Type:      reflect.TypeFor[bool](),
+					Attribute: objc.ReadWrite,
 				},
 			},
-			// The method set of origDelegate must sync with GLFWWindowDelegate's implementation.
-			// See cocoa_window.m in GLFW.
-			{
-				Cmd: sel_windowShouldClose,
-				Fn: func(id objc.ID, cmd objc.SEL, sender objc.ID) bool {
-					return id.Send(sel_origDelegate).Send(cmd, sender) != 0
+			[]objc.MethodDef{
+				{
+					Cmd: sel_initWithOrigDelegate,
+					Fn: func(id objc.ID, cmd objc.SEL, origDelegate objc.ID) objc.ID {
+						self := id.SendSuper(sel_init)
+						if self != 0 {
+							id.Send(sel_setOrigDelegate, origDelegate)
+						}
+						return self
+					},
 				},
-			},
-			{
-				Cmd: sel_windowDidResize,
-				Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
-					id.Send(sel_origDelegate).Send(cmd, notification)
+				// The method set of origDelegate must sync with GLFWWindowDelegate's implementation.
+				// See cocoa_window_darwin.go.
+				{
+					Cmd: sel_windowShouldClose,
+					Fn: func(id objc.ID, cmd objc.SEL, sender objc.ID) bool {
+						return cocoa.Send[bool](id.Send(sel_origDelegate), cmd, sender)
+					},
 				},
-			},
-			{
-				Cmd: sel_windowDidMove,
-				Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
-					id.Send(sel_origDelegate).Send(cmd, notification)
+				{
+					Cmd: sel_windowDidResize,
+					Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
+						id.Send(sel_origDelegate).Send(cmd, notification)
+					},
 				},
-			},
-			{
-				Cmd: sel_windowDidMiniaturize,
-				Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
-					id.Send(sel_origDelegate).Send(cmd, notification)
+				{
+					Cmd: sel_windowDidMove,
+					Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
+						id.Send(sel_origDelegate).Send(cmd, notification)
+					},
 				},
-			},
-			{
-				Cmd: sel_windowDidBecomeKey,
-				Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
-					id.Send(sel_origDelegate).Send(cmd, notification)
+				{
+					Cmd: sel_windowDidMiniaturize,
+					Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
+						id.Send(sel_origDelegate).Send(cmd, notification)
+					},
 				},
-			},
-			{
-				Cmd: sel_windowDidResignKey,
-				Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
-					id.Send(sel_origDelegate).Send(cmd, notification)
+				{
+					Cmd: sel_windowDidDeminiaturize,
+					Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
+						id.Send(sel_origDelegate).Send(cmd, notification)
+					},
 				},
-			},
-			{
-				Cmd: sel_windowDidChangeOcclusionState,
-				Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
-					id.Send(sel_origDelegate).Send(cmd, notification)
+				{
+					Cmd: sel_windowDidBecomeKey,
+					Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
+						id.Send(sel_origDelegate).Send(cmd, notification)
+					},
 				},
-			},
+				{
+					Cmd: sel_windowDidResignKey,
+					Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
+						id.Send(sel_origDelegate).Send(cmd, notification)
+					},
+				},
+				{
+					Cmd: sel_windowDidChangeOcclusionState,
+					Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
+						id.Send(sel_origDelegate).Send(cmd, notification)
+					},
+				},
 			{
 				Cmd: sel_windowWillEnterFullScreen,
 				Fn: func(id objc.ID, cmd objc.SEL, notification objc.ID) {
@@ -161,12 +173,13 @@ func (u *UserInterface) initializePlatform() error {
 			},
 		},
 	)
-	if err != nil {
-		return err
-	}
-	class_GGWDWindowDelegate = d
-
-	return nil
+		if err != nil {
+			ggwdWindowDelegateErr = err
+			return
+		}
+		class_GGWDWindowDelegate = d
+	})
+	return ggwdWindowDelegateErr
 }
 
 func setApplePressAndHoldEnabled(enabled bool) {
@@ -271,6 +284,7 @@ var (
 	sel_windowDidEnterFullScreen      = objc.RegisterName("windowDidEnterFullScreen:")
 	sel_windowDidExitFullScreen       = objc.RegisterName("windowDidExitFullScreen:")
 	sel_windowDidMiniaturize          = objc.RegisterName("windowDidMiniaturize:")
+	sel_windowDidDeminiaturize        = objc.RegisterName("windowDidDeminiaturize:")
 	sel_windowDidMove                 = objc.RegisterName("windowDidMove:")
 	sel_windowDidResignKey            = objc.RegisterName("windowDidResignKey:")
 	sel_windowDidResize               = objc.RegisterName("windowDidResize:")
@@ -479,7 +493,20 @@ func (u *glfwBackend) initializeWindowAfterCreation(w *glfw.Window) error {
 	nswindow := objc.ID(cocoaWindow)
 	delegate := objc.ID(class_GGWDWindowDelegate).Send(sel_alloc).Send(sel_initWithOrigDelegate, nswindow.Send(sel_delegate))
 	nswindow.Send(sel_setDelegate, delegate)
+	u.darwinDelegate = uintptr(delegate)
 	return nil
+}
+
+func (u *glfwBackend) beforeWindowDestroy() {
+	if u.darwinDelegate == 0 {
+		return
+	}
+	delegate := objc.ID(u.darwinDelegate)
+	u.darwinDelegate = 0
+	if w, err := u.window.GetCocoaWindow(); err == nil && w != 0 {
+		objc.ID(w).Send(sel_setDelegate, delegate.Send(sel_origDelegate))
+	}
+	delegate.Send(sel_release)
 }
 
 // backendForCocoaWindow returns the window whose NSWindow is win, or nil when it is not open.
@@ -534,8 +561,8 @@ func (u *glfwBackend) setWindowColorModeImpl(mode colormode.ColorMode) error {
 
 // SetDockIcon puts the app's icon in the Dock and its menu in the menu bar, or takes them out.
 func (u *UserInterface) SetDockIcon(visible bool) {
-	if u.remote != nil {
-		u.remote.setDockIcon(visible)
+	if rb := u.remoteBackend(); rb != nil {
+		rb.setDockIcon(visible)
 		return
 	}
 	u.RunOnMainThread(func() { glfw.SetDockIconVisible(visible) })

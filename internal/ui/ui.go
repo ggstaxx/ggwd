@@ -97,8 +97,8 @@ type UserInterface struct {
 	backgroundFrame atomic.Bool
 
 	// remote is the remote backend, when the app runs remotely (see remoteBackend), and nil
-	// otherwise.
-	remote remoteBackend
+	// otherwise. Stored atomically because public APIs read it from arbitrary goroutines.
+	remote atomic.Pointer[remoteHolder]
 
 	remoteMenuMu       sync.Mutex
 	remoteMenuFn       func(id int)
@@ -189,14 +189,14 @@ type PlatformCapabilities struct {
 }
 
 func (u *UserInterface) CurrentPlatform() Platform {
-	if u.remote != nil {
+	if u.remoteBackend() != nil {
 		return PlatformRemote
 	}
 	return u.currentPlatform()
 }
 
 func (u *UserInterface) Capabilities() PlatformCapabilities {
-	if u.remote != nil {
+	if u.remoteBackend() != nil {
 		return PlatformCapabilities{
 			WindowPosition:    true,
 			WindowIcon:        true,
@@ -210,7 +210,7 @@ func (u *UserInterface) Capabilities() PlatformCapabilities {
 }
 
 func (u *UserInterface) WaylandDisplay() uintptr {
-	if u.remote != nil {
+	if u.remoteBackend() != nil {
 		return 0
 	}
 	return u.waylandDisplay()

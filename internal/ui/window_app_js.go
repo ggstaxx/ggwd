@@ -19,6 +19,7 @@ package ui
 import (
 	"errors"
 	"image"
+	"sync/atomic"
 	"syscall/js"
 )
 
@@ -27,6 +28,7 @@ type jsWindow struct {
 	ui      *UserInterface
 	context *eventContext
 	handle  any
+	closed  atomic.Bool
 }
 
 var _ AppWindow = (*jsWindow)(nil)
@@ -76,28 +78,46 @@ func (u *UserInterface) scheduleRendering() {
 }
 
 func (w *jsWindow) Close() {
+	if w.closed.Load() {
+		return
+	}
 	w.ui.closeRequested.Store(true)
 	w.ui.scheduleRendering()
 }
 
 func (w *jsWindow) RequestFrame() {
+	if w.closed.Load() {
+		return
+	}
 	w.context.requestFrame()
 	w.ui.scheduleRendering()
 }
 
 func (w *jsWindow) IsFocused() bool {
+	if w.closed.Load() {
+		return false
+	}
 	return w.ui.isFocused()
 }
 
 func (w *jsWindow) Focus() {
+	if w.closed.Load() {
+		return
+	}
 	w.ui.FocusCanvas()
 }
 
 func (w *jsWindow) IsFullscreen() bool {
+	if w.closed.Load() {
+		return false
+	}
 	return w.ui.IsFullscreen()
 }
 
 func (w *jsWindow) SetFullscreen(fullscreen bool) {
+	if w.closed.Load() {
+		return
+	}
 	w.ui.SetFullscreen(fullscreen)
 }
 
@@ -106,6 +126,9 @@ func (w *jsWindow) CursorShape() CursorShape {
 }
 
 func (w *jsWindow) SetCursorShape(shape CursorShape) {
+	if w.closed.Load() {
+		return
+	}
 	w.ui.SetCursorShape(shape)
 }
 
@@ -114,6 +137,9 @@ func (w *jsWindow) CursorMode() CursorMode {
 }
 
 func (w *jsWindow) SetCursorMode(mode CursorMode) {
+	if w.closed.Load() {
+		return
+	}
 	w.ui.SetCursorMode(mode)
 }
 
@@ -122,6 +148,9 @@ func (w *jsWindow) DeviceScaleFactor() float64 {
 }
 
 func (w *jsWindow) Monitor() *Monitor {
+	if w.closed.Load() {
+		return nil
+	}
 	return theMonitor
 }
 
@@ -142,6 +171,9 @@ func (w *jsWindow) SetHandle(handle any) {
 }
 
 func (w *jsWindow) SetTitle(title string) {
+	if w.closed.Load() {
+		return
+	}
 	document.Set("title", title)
 }
 
@@ -159,7 +191,7 @@ func (w *jsWindow) SetPosition(x, y int)                     {}
 func (w *jsWindow) SetPositionOn(*Monitor, int, int)         {}
 func (w *jsWindow) SetSizeLimits(minw, minh, maxw, maxh int) {}
 func (w *jsWindow) SetResizingMode(mode WindowResizingMode)  {}
-func (w *jsWindow) IsVisible() bool                          { return true }
+func (w *jsWindow) IsVisible() bool                          { return !w.closed.Load() }
 func (w *jsWindow) SetVisible(visible bool)                  {}
 func (w *jsWindow) SetDecorated(decorated bool)              {}
 func (w *jsWindow) SetFloating(floating bool)                {}

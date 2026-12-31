@@ -170,7 +170,7 @@ func monitorFromWin32Window(w windows.HWND) *Monitor {
 
 	mi, err := _GetMonitorInfoW(m)
 	if err != nil {
-		panic(err)
+		return nil
 	}
 
 	x, y := int(mi.rcMonitor.left), int(mi.rcMonitor.top)
@@ -255,7 +255,8 @@ func (u *glfwBackend) initializeWindowAfterCreation(w *glfw.Window) error {
 
 func (u *glfwBackend) skipTaskbar() error {
 	// S_FALSE is returned when CoInitializeEx is nested. This is a successful case.
-	if err := windows.CoInitializeEx(0, windows.COINIT_MULTITHREADED); err != nil && !errors.Is(err, syscall.Errno(windows.S_FALSE)) {
+	// Use STA to match OleInitialize (used by drag-and-drop) and ITaskbarList's threading model.
+	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil && !errors.Is(err, syscall.Errno(windows.S_FALSE)) {
 		return err
 	}
 	// CoUninitialize should be called even when CoInitializeEx returns S_FALSE.
@@ -269,6 +270,10 @@ func (u *glfwBackend) skipTaskbar() error {
 	t := (*_ITaskbarList)(ptr)
 	defer t.Release()
 
+	if err := t.HrInit(); err != nil {
+		return err
+	}
+
 	w, err := u.window.GetWin32Window()
 	if err != nil {
 		return err
@@ -281,22 +286,12 @@ func (u *glfwBackend) skipTaskbar() error {
 }
 
 func (u *glfwBackend) afterWindowCreation() error {
-	if microsoftgdk.IsXbox() {
-		return nil
-	}
-
-	// By default, IME should be disabled (#2918).
-	w, err := u.window.GetWin32Window()
-	if err != nil {
-		return err
-	}
-	c, err := _ImmAssociateContext(w, 0)
-	if err != nil {
-		return err
-	}
-	u.immContext = c
+	// Text input is enabled by default on all platforms (matching glfw.Window's initial
+	// textEnabled == true state). Keep the default Win32 IMM context attached.
 	return nil
 }
+
+func (u *glfwBackend) beforeWindowDestroy() {}
 
 // RestoreIMMContextOnMainThread is called from the main thread.
 // The textinput package invokes RestoreIMMContextOnMainThread to enable IME inputting in the
@@ -312,6 +307,9 @@ func (u *UserInterface) RestoreIMMContextOnMainThread() error {
 // RestoreIMMContextOnMainThread is called from the main thread.
 // The textinput package invokes RestoreIMMContextOnMainThread to enable IME inputting.
 func (u *glfwBackend) RestoreIMMContextOnMainThread() error {
+	if u.immContext == 0 {
+		return nil
+	}
 	w, err := u.window.GetWin32Window()
 	if err != nil {
 		return err
@@ -360,8 +358,8 @@ func (u *glfwBackend) setWindowColorModeImpl(mode colormode.ColorMode) error {
 
 // SetDockIcon does nothing locally: only macOS has a Dock. In remote mode it forwards to the viewer.
 func (u *UserInterface) SetDockIcon(visible bool) {
-	if u.remote != nil {
-		u.remote.setDockIcon(visible)
+	if rb := u.remoteBackend(); rb != nil {
+		rb.setDockIcon(visible)
 	}
 }
 

@@ -75,9 +75,35 @@ var newRemoteBackend func(u *UserInterface) remoteBackend
 // mode, even before RunApp has called startRemote. Used to prevent pre-Run local GLFW initialization.
 var remoteEnvActive func() bool
 
+type remoteHolder struct {
+	b remoteBackend
+}
+
+func (u *UserInterface) remoteBackend() remoteBackend {
+	if h := u.remote.Load(); h != nil {
+		return h.b
+	}
+	return nil
+}
+
+func (u *UserInterface) setRemoteBackend(b remoteBackend) {
+	if b == nil {
+		u.remote.Store(nil)
+		return
+	}
+	u.remote.Store(&remoteHolder{b: b})
+}
+
+func (u *UserInterface) discardPendingRemoteMenuState() {
+	u.remoteMenuMu.Lock()
+	u.pendingRemoteMenu = nil
+	u.pendingRemoteTrays = nil
+	u.remoteMenuMu.Unlock()
+}
+
 // Remote reports whether the app runs remotely.
 func (u *UserInterface) Remote() bool {
-	return u.remote != nil
+	return u.remoteBackend() != nil
 }
 
 // startRemote makes u run remotely if the remote backend is linked in and the environment asks
@@ -86,8 +112,9 @@ func (u *UserInterface) startRemote() bool {
 	if newRemoteBackend == nil {
 		return false
 	}
-	u.remote = newRemoteBackend(u)
-	return u.remote != nil
+	rb := newRemoteBackend(u)
+	u.setRemoteBackend(rb)
+	return rb != nil
 }
 
 func cloneRemoteMenuItems(items []RemoteMenuItem) []RemoteMenuItem {
@@ -105,8 +132,11 @@ func cloneRemoteMenuItems(items []RemoteMenuItem) []RemoteMenuItem {
 // SetRemoteMenu replaces the remote viewer's native menu bar. It does nothing when not running
 // remotely.
 func (u *UserInterface) SetRemoteMenu(items []RemoteMenuItem) {
-	if u.remote != nil {
-		u.remote.setMenu(items)
+	if rb := u.remoteBackend(); rb != nil {
+		rb.setMenu(items)
+		return
+	}
+	if u.isRunning() || u.isTerminated() {
 		return
 	}
 	cp := cloneRemoteMenuItems(items)
@@ -117,15 +147,15 @@ func (u *UserInterface) SetRemoteMenu(items []RemoteMenuItem) {
 
 // SetRemoteMenuItemEnabled updates whether menu action id is enabled in the remote viewer.
 func (u *UserInterface) SetRemoteMenuItemEnabled(id int, enabled bool) {
-	if u.remote != nil {
-		u.remote.setMenuItemEnabled(id, enabled)
+	if rb := u.remoteBackend(); rb != nil {
+		rb.setMenuItemEnabled(id, enabled)
 	}
 }
 
 // SetRemoteMenuItemChecked updates whether menu action id is checked in the remote viewer.
 func (u *UserInterface) SetRemoteMenuItemChecked(id int, checked bool) {
-	if u.remote != nil {
-		u.remote.setMenuItemChecked(id, checked)
+	if rb := u.remoteBackend(); rb != nil {
+		rb.setMenuItemChecked(id, checked)
 	}
 }
 
@@ -146,8 +176,11 @@ func cloneRemoteTray(t RemoteTray) RemoteTray {
 
 // SetRemoteTray installs or replaces the tray icon named key in the remote viewer.
 func (u *UserInterface) SetRemoteTray(key int, tray RemoteTray) {
-	if u.remote != nil {
-		u.remote.setTray(key, tray)
+	if rb := u.remoteBackend(); rb != nil {
+		rb.setTray(key, tray)
+		return
+	}
+	if u.isRunning() || u.isTerminated() {
 		return
 	}
 	cp := cloneRemoteTray(tray)
@@ -158,8 +191,11 @@ func (u *UserInterface) SetRemoteTray(key int, tray RemoteTray) {
 
 // RemoveRemoteTray removes the tray icon named key from the remote viewer.
 func (u *UserInterface) RemoveRemoteTray(key int) {
-	if u.remote != nil {
-		u.remote.removeTray(key)
+	if rb := u.remoteBackend(); rb != nil {
+		rb.removeTray(key)
+		return
+	}
+	if u.isRunning() || u.isTerminated() {
 		return
 	}
 	u.remoteMenuMu.Lock()

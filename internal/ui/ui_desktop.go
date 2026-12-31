@@ -64,6 +64,9 @@ type userInterfaceImpl struct {
 	// activeBeforeIdle must be accessed from the loop goroutine.
 	activeBeforeIdle bool
 
+	// rendererStarted reports whether renderer.Start has been called.
+	rendererStarted bool
+
 	// initMonitor is the monitor a window is created on unless it is given a position.
 	initMonitor atomic.Pointer[Monitor]
 
@@ -84,8 +87,8 @@ func (u *UserInterface) getInitMonitor() *Monitor {
 
 // AppendMonitors appends the current monitors to the passed in mons slice and returns it.
 func (u *UserInterface) AppendMonitors(monitors []*Monitor) []*Monitor {
-	if u.remote != nil {
-		return u.remote.appendMonitors(monitors)
+	if rb := u.remoteBackend(); rb != nil {
+		return rb.appendMonitors(monitors)
 	}
 	if remoteEnvActive != nil && remoteEnvActive() {
 		// In remote mode before RunApp has connected to the viewer, never fall back to local GLFW
@@ -102,8 +105,8 @@ func (u *UserInterface) AppendMonitors(monitors []*Monitor) []*Monitor {
 // RunOnMainThread runs f on the main thread and returns after it ran. It runs f at once when it
 // is called on the main thread, and does nothing unless the loop runs.
 func (u *UserInterface) RunOnMainThread(f func()) {
-	if u.remote != nil {
-		u.remote.runOnMainThread(f)
+	if rb := u.remoteBackend(); rb != nil {
+		rb.runOnMainThread(f)
 		return
 	}
 	if !u.isRunning() || u.isTerminated() {
@@ -133,7 +136,7 @@ func (u *UserInterface) runOnMainThread(f func()) {
 }
 
 func (u *UserInterface) KeyName(key Key) string {
-	if u.remote != nil {
+	if u.remoteBackend() != nil {
 		// The keyboard layout is the viewer's, which the protocol does not carry.
 		return ""
 	}
@@ -156,8 +159,8 @@ func (u *UserInterface) KeyName(key Key) string {
 // wakeLoop makes the loop run an iteration. It does nothing before the loop runs, whose first
 // iteration dispatches the queued events anyway.
 func (u *UserInterface) wakeLoop() {
-	if u.remote != nil {
-		u.remote.wakeLoop()
+	if rb := u.remoteBackend(); rb != nil {
+		rb.wakeLoop()
 		return
 	}
 	// This check can slip past a termination running on the main thread, and then
@@ -185,8 +188,8 @@ func (u *UserInterface) eventQueued() {
 
 // applyColorMode gives every open window the preferred color mode.
 func (u *UserInterface) applyColorMode() {
-	if u.remote != nil {
-		u.remote.setPreferredColorMode(u.PreferredColorMode())
+	if rb := u.remoteBackend(); rb != nil {
+		rb.setPreferredColorMode(u.PreferredColorMode())
 		return
 	}
 	u.RunOnMainThread(func() {
@@ -215,8 +218,8 @@ func (u *UserInterface) focusedWindow() *glfwBackend {
 // monitorDeviceScaleFactor returns the device scale factor of the focused window's monitor, or 1
 // when no window has the focus.
 func (u *UserInterface) monitorDeviceScaleFactor() float64 {
-	if u.remote != nil {
-		return u.remote.monitorDeviceScaleFactor()
+	if rb := u.remoteBackend(); rb != nil {
+		return rb.monitorDeviceScaleFactor()
 	}
 	s := 1.0
 	u.RunOnMainThread(func() {

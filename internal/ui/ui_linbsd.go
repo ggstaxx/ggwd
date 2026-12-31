@@ -17,6 +17,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -24,6 +25,8 @@ import (
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/ggstaxx/ggwd/internal/colormode"
 	"github.com/ggstaxx/ggwd/internal/glfw"
@@ -67,41 +70,51 @@ func setApplePressAndHoldEnabled(enabled bool) {
 	// Do nothing.
 }
 
+var (
+	glxSupportsGLESOnce sync.Once
+	glxSupportsGLESVal  bool
+)
+
 func glxSupportsGLES() bool {
-	out, err := exec.Command("glxinfo").Output()
-	if err != nil {
-		return false
-	}
+	glxSupportsGLESOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		out, err := exec.CommandContext(ctx, "glxinfo").Output()
+		if err != nil {
+			return
+		}
 
-	const (
-		indent = "    "
-		ext    = "GLX_EXT_create_context_es2_profile"
-	)
+		const (
+			indent = "    "
+			ext    = "GLX_EXT_create_context_es2_profile"
+		)
 
-	var listingExtensions bool
-	for line := range strings.Lines(string(out)) {
-		line = strings.TrimRight(line, "\r\n")
-		if !listingExtensions {
-			if line == "GLX extensions:" {
-				listingExtensions = true
+		var listingExtensions bool
+		for line := range strings.Lines(string(out)) {
+			line = strings.TrimRight(line, "\r\n")
+			if !listingExtensions {
+				if line == "GLX extensions:" {
+					listingExtensions = true
+				}
+				continue
 			}
-			continue
-		}
 
-		if !strings.HasPrefix(line, indent) {
-			listingExtensions = false
-			break
-		}
-
-		for len(line) > 0 {
-			head, tail, _ := strings.Cut(line, ",")
-			if strings.TrimSpace(head) == ext {
-				return true
+			if !strings.HasPrefix(line, indent) {
+				listingExtensions = false
+				break
 			}
-			line = tail
+
+			for len(line) > 0 {
+				head, tail, _ := strings.Cut(line, ",")
+				if strings.TrimSpace(head) == ext {
+					glxSupportsGLESVal = true
+					return
+				}
+				line = tail
+			}
 		}
-	}
-	return false
+	})
+	return glxSupportsGLESVal
 }
 
 // setOpenGLWindowHints sets the GLFW hints to create a window with an OpenGL context.
@@ -361,6 +374,8 @@ func (u *glfwBackend) afterWindowCreation() error {
 	return nil
 }
 
+func (u *glfwBackend) beforeWindowDestroy() {}
+
 // setWindowColorModeImpl must be called from the main thread.
 func (u *glfwBackend) setWindowColorModeImpl(mode colormode.ColorMode) error {
 	if !isX11() {
@@ -380,6 +395,9 @@ func (u *glfwBackend) setWindowColorModeImpl(mode colormode.ColorMode) error {
 	if err != nil {
 		return err
 	}
+	if window == 0 {
+		return nil
+	}
 
 	var themeVariant string
 	switch mode {
@@ -397,8 +415,8 @@ func (u *glfwBackend) setWindowColorModeImpl(mode colormode.ColorMode) error {
 
 // SetDockIcon does nothing locally: only macOS has a Dock. In remote mode it forwards to the viewer.
 func (u *UserInterface) SetDockIcon(visible bool) {
-	if u.remote != nil {
-		u.remote.setDockIcon(visible)
+	if rb := u.remoteBackend(); rb != nil {
+		rb.setDockIcon(visible)
 	}
 }
 

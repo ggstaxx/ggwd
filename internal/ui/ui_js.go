@@ -139,7 +139,9 @@ func (u *UserInterface) SetFullscreen(fullscreen bool) {
 		if !f.Truthy() {
 			f = canvas.Get("webkitRequestFullscreen")
 		}
-		f.Call("bind", canvas).Invoke()
+		if f.Truthy() {
+			f.Call("bind", canvas).Invoke()
+		}
 		return
 	}
 
@@ -147,7 +149,9 @@ func (u *UserInterface) SetFullscreen(fullscreen bool) {
 	if !f.Truthy() {
 		f = document.Get("webkitExitFullscreen")
 	}
-	f.Call("bind", document).Invoke()
+	if f.Truthy() {
+		f.Call("bind", document).Invoke()
+	}
 }
 
 func (u *UserInterface) IsFullscreen() bool {
@@ -211,7 +215,9 @@ func (u *UserInterface) setCursorMode(mode CursorMode) {
 	// Remember the previous cursor mode in the case when the pointer lock exits by pressing ESC.
 	u.cursorPrevMode = u.cursorMode
 	if u.cursorMode == CursorModeCaptured {
-		document.Call("exitPointerLock")
+		if document.Get("exitPointerLock").Truthy() {
+			document.Call("exitPointerLock")
+		}
 		u.lastCaptureExitTime = time.Now()
 	}
 	u.cursorMode = mode
@@ -221,7 +227,9 @@ func (u *UserInterface) setCursorMode(mode CursorMode) {
 	case CursorModeHidden:
 		canvas.Get("style").Set("cursor", stringNone)
 	case CursorModeCaptured:
-		canvas.Call("requestPointerLock")
+		if canvas.Get("requestPointerLock").Truthy() {
+			canvas.Call("requestPointerLock")
+		}
 	}
 }
 
@@ -346,6 +354,14 @@ func (u *UserInterface) updateImpl(force bool) error {
 	if err := u.dispatchEvents(); err != nil {
 		return err
 	}
+	if u.closeRequested.Swap(false) {
+		if w, ok := u.appWindow().(*jsWindow); ok {
+			w.closed.Store(true)
+			u.pushEvent(ClosedEvent{Window: w})
+			_ = u.dispatchEvents()
+		}
+		return RegularTermination
+	}
 	if err := u.runBackgroundFrame(); err != nil {
 		return err
 	}
@@ -398,35 +414,56 @@ func (u *UserInterface) loopFrames() error {
 	// suspended() returns true and the update routine cannot start.
 	u.updateScreenSize()
 
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
 	reqStopAudioCh := make(chan struct{})
 	resStopAudioCh := make(chan struct{})
+	var stopAudioOnce sync.Once
+	stopAudio := func() {
+		stopAudioOnce.Do(func() { close(reqStopAudioCh) })
+		<-resStopAudioCh
+	}
 
-	var cf js.Func
+	var (
+		cf      js.Func
+		stopped atomic.Bool
+	)
 	f := func() {
+		if stopped.Load() {
+			return
+		}
 		if err := u.error(); err != nil {
+			stopped.Store(true)
+			stopAudio()
 			errCh <- err
 			return
 		}
 		if u.needsUpdate() {
 			u.renderingScheduled = false
 			if err := u.update(); err != nil {
-				close(reqStopAudioCh)
-				<-resStopAudioCh
-
+				stopped.Store(true)
+				stopAudio()
 				errCh <- err
 				return
 			}
 		}
-		requestAnimationFrame.Invoke(cf)
+		if !stopped.Load() {
+			requestAnimationFrame.Invoke(cf)
+		}
 	}
 
-	// TODO: Should cf be released after the app ends?
 	cf = js.FuncOf(func(this js.Value, args []js.Value) any {
+		if stopped.Load() {
+			return nil
+		}
 		// f can be blocked but callbacks must not be blocked. Create a goroutine (#1161).
 		go f()
 		return nil
 	})
+	defer func() {
+		stopped.Store(true)
+		stopAudio()
+		cf.Release()
+	}()
 
 	// Call f asyncly since ch is used in f.
 	go f()
@@ -800,8 +837,12 @@ func (u *UserInterface) setCanvasEventHandlers(v js.Value) {
 		if !data.Truthy() {
 			return nil
 		}
-
-		go u.appendDroppedFiles(data)
+		// Extract FileSystemEntry handles synchronously before the drop event finishes,
+		// as browsers clear DataTransfer.items once the handler returns.
+		entries := extractDroppedEntries(data)
+		if len(entries) > 0 {
+			go u.appendDroppedFiles(entries)
+		}
 		return nil
 	}))
 
@@ -820,19 +861,40 @@ func (u *UserInterface) setCanvasEventHandlers(v js.Value) {
 	}))
 }
 
-func (u *UserInterface) appendDroppedFiles(data js.Value) {
-	u.dropFileMu.Lock()
-	defer u.dropFileMu.Unlock()
+func extractDroppedEntries(data js.Value) []js.Value {
 	items := data.Get("items")
-
+	if !items.Truthy() {
+		return nil
+	}
 	var entries []js.Value
 	for i := range items.Length() {
-		kind := items.Index(i).Get("kind").String()
-		switch kind {
-		case "file":
-			entries = append(entries, items.Index(i).Call("webkitGetAsEntry").Get("filesystem").Get("root"))
+		item := items.Index(i)
+		if !item.Truthy() || item.Get("kind").String() != "file" {
+			continue
 		}
+		if !item.Get("webkitGetAsEntry").Truthy() {
+			continue
+		}
+		entry := item.Call("webkitGetAsEntry")
+		if !entry.Truthy() {
+			continue
+		}
+		fsVal := entry.Get("filesystem")
+		if !fsVal.Truthy() {
+			continue
+		}
+		root := fsVal.Get("root")
+		if !root.Truthy() {
+			continue
+		}
+		entries = append(entries, root)
 	}
+	return entries
+}
+
+func (u *UserInterface) appendDroppedFiles(entries []js.Value) {
+	u.dropFileMu.Lock()
+	defer u.dropFileMu.Unlock()
 	if len(entries) > 0 {
 		fs, err := file.NewFileEntryFS(entries)
 		if err != nil {
@@ -1080,11 +1142,17 @@ func (m *Monitor) DeviceScaleFactor() float64 {
 }
 
 func (m *Monitor) Size() (float64, float64) {
+	if !screen.Truthy() {
+		return 0, 0
+	}
 	return screen.Get("width").Float(), screen.Get("height").Float()
 }
 
 // WorkArea returns the part of the screen that the browser can use for windows.
 func (m *Monitor) WorkArea() (x, y, width, height float64) {
+	if !screen.Truthy() {
+		return 0, 0, 0, 0
+	}
 	// availLeft and availTop are not standard, and are relative to the whole desktop rather than
 	// the screen; the area starts at the screen's corner wherever they are missing.
 	return 0, 0, screen.Get("availWidth").Float(), screen.Get("availHeight").Float()
@@ -1125,6 +1193,7 @@ func (u *UserInterface) runLoop(options *RunOptions, start func() error) (err er
 		// Wait for any forced resize frame and prevent late callbacks from drawing during Stop.
 		u.mu.Lock()
 		u.setRunning(false)
+		u.setTerminated()
 		u.mu.Unlock()
 		if u.surface != nil {
 			if releaseErr := u.surface.ReleaseSync(); releaseErr != nil {
