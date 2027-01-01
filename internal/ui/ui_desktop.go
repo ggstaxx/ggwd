@@ -51,6 +51,11 @@ type userInterfaceImpl struct {
 	// forcingFrame must be accessed from the main thread.
 	forcingFrame bool
 
+	// waitedEvents reports whether the last pumpEvents waited for an event or had one to serve, as no
+	// window wanted a frame. waitedEvents must be accessed from the main thread, or by the loop
+	// between its calls to the main thread.
+	waitedEvents bool
+
 	// waitingEvents reports whether the main thread waits for OS events, and serves no call
 	// until it has one. pendingCalls counts the calls on their way to the main thread, which
 	// keep it from starting such a wait.

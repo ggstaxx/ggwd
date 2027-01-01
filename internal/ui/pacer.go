@@ -34,9 +34,10 @@ type framePacer struct {
 }
 
 // flushCommandsAndWait flushes the commands, presenting them when needsSwapBuffers is set, and
-// sleeps as long as the display did not make the loop wait. refreshRate is the display's rate in
-// Hz, or 0 when it is unknown.
-func (c *framePacer) flushCommandsAndWait(r renderer.Renderer, needsSwapBuffers bool, refreshRate int) error {
+// sleeps as long as the display did not make the loop wait. eventsOnly reports that the iteration
+// waited for its events and ran no frame. refreshRate is the display's rate in Hz, or 0 when it is
+// unknown.
+func (c *framePacer) flushCommandsAndWait(r renderer.Renderer, needsSwapBuffers, eventsOnly bool, refreshRate int) error {
 	result, err := r.Submit(needsSwapBuffers)
 	if err != nil {
 		return err
@@ -55,6 +56,11 @@ func (c *framePacer) flushCommandsAndWait(r renderer.Renderer, needsSwapBuffers 
 		c.vsyncIgnoredCount = 0
 		// Nothing waited for the display, so sleep to keep the loop off the CPU (#2890).
 		waitTime = time.Second / 60
+		if eventsOnly {
+			// The wait for the events has done that. A longer sleep delays a frame requested in it
+			// past the next refresh of a display faster than 60 Hz.
+			waitTime = time.Millisecond
+		}
 	} else {
 		// In some environments, e.g. Linux on Parallels, SwapBuffers doesn't wait for the vsync (#2952).
 		// In the case when the display has high refresh rates like 240 [Hz], the wait time should be small.

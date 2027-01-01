@@ -379,7 +379,7 @@ func (u *UserInterface) updateImpl(force bool) error {
 		if err != nil {
 			return err
 		}
-		if err := u.pacer.flushCommandsAndWait(u.renderer, needsSwapBuffers, 0); err != nil {
+		if err := u.pacer.flushCommandsAndWait(u.renderer, needsSwapBuffers, false, 0); err != nil {
 			return err
 		}
 	}

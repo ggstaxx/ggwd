@@ -589,7 +589,7 @@ func (c *eventContext) forceUpdateFrame(screenWidth, screenHeight int, deviceSca
 		return nil
 	}
 	// The forced frame is presented between the loop's own, and is paced by them.
-	if err := ui.pacer.flushCommandsAndWait(ui.renderer, true, 0); err != nil {
+	if err := ui.pacer.flushCommandsAndWait(ui.renderer, true, false, 0); err != nil {
 		return err
 	}
 	return ui.renderer.FinishForcedFrame()
