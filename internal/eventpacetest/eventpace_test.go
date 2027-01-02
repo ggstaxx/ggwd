@@ -23,7 +23,6 @@ import (
 	"errors"
 	"os"
 	"runtime"
-	"slices"
 	"testing"
 	"time"
 
@@ -37,15 +36,15 @@ func init() {
 }
 
 const (
-	// trials is how many frames are measured. The median leaves out those that a busy machine delays.
+	// trials is how many frames are measured when none is soon.
 	trials = 21
-	// settle is how long the loop is left to come to rest before an event: it sleeps for up to
-	// 16.7ms after a background frame, which no display paces.
-	settle = 18 * time.Millisecond
-	// gap is the time from the event to the request of the frame.
+	// settle is how long the loop is left to come to rest before the first event of a trial. It sleeps
+	// for up to 16.7ms after a background frame, which no display paces.
+	settle = 50 * time.Millisecond
+	// gap is the time from one event to the next, and from the last one to the request of the frame.
 	gap = 2 * time.Millisecond
-	// late is less than what is left of a 60 Hz frame after settle and gap.
-	late = 6 * time.Millisecond
+	// soon is less than what is left of a 60 Hz frame after the two gaps.
+	soon = 6 * time.Millisecond
 )
 
 var (
@@ -58,20 +57,21 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// run wakes the loop with no frame to run, then asks for a background frame and measures how long
-// it takes to come. The window is hidden, so that no input wakes the loop.
+// run wakes the loop twice with no frame to run, then asks for a background frame and measures how
+// long it takes to come. A loop that sleeps for a 60 Hz frame after an event counts it from the
+// iteration before, so its sleep after the second event ends no sooner than 16.7ms after the first
+// one. The window is hidden, so that no input wakes the loop.
 func run() error {
 	requested := make(chan time.Time, 1)
 	request := func() {
-		ggwd.Wake()
-		time.Sleep(gap)
 		requested <- time.Now()
 		ggwd.RequestBackgroundFrame()
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	var first time.Time // when the first event of the trial came
+	deadline := time.Now().Add(20 * time.Second)
 	return ggwd.Run(ggwd.HandlerFunc(func(ev ggwd.Event) error {
 		if time.Now().After(deadline) {
-			return errors.New("the trials did not end in 10s")
+			return errors.New("the trials did not end in 20s")
 		}
 		switch ev.(type) {
 		case ggwd.StartEvent:
@@ -79,28 +79,38 @@ func run() error {
 			if err != nil {
 				return err
 			}
-			time.AfterFunc(settle, request)
-		case ggwd.BackgroundFrameEvent:
-			took = append(took, time.Since(<-requested))
-			if len(took) == trials {
-				return ggwd.Termination
+			time.AfterFunc(settle, ggwd.Wake)
+		case ggwd.WakeEvent:
+			if first.IsZero() {
+				first = time.Now()
+				time.AfterFunc(gap, ggwd.Wake)
+			} else {
+				time.AfterFunc(gap, request)
 			}
-			time.AfterFunc(settle, request)
+		case ggwd.BackgroundFrameEvent:
+			at := <-requested
+			// A busy machine can make the request so late that the sleep is nearly over.
+			if at.Sub(first) < time.Second/60-soon {
+				took = append(took, time.Since(at))
+				if took[len(took)-1] < soon || len(took) == trials {
+					return ggwd.Termination
+				}
+			}
+			first = time.Time{}
+			time.AfterFunc(settle, ggwd.Wake)
 		}
 		return nil
 	}), &ggwd.RunOptions{Renderer: renderer.None})
 }
 
+// TestFrameAfterEvent needs one frame to be soon: a busy machine delays some of them, and the sleep
+// delays all.
 func TestFrameAfterEvent(t *testing.T) {
 	if result != nil && !errors.Is(result, ggwd.Termination) {
 		t.Fatal(result)
 	}
-	if len(took) != trials {
-		t.Fatalf("%d frames, want %d", len(took), trials)
-	}
-	slices.Sort(took)
-	if median := took[trials/2]; median > late {
-		t.Errorf("half of the frames came more than %v after their request, want at most %v: %v", median, late, took)
+	if len(took) == trials && took[trials-1] >= soon {
+		t.Errorf("none of %d frames came within %v of its request: %v", trials, soon, took)
 	}
 	t.Logf("%v", took)
 }
