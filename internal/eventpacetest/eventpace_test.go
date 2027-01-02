@@ -21,6 +21,7 @@ package eventpacetest
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"runtime"
 	"testing"
@@ -37,7 +38,7 @@ func init() {
 
 const (
 	// trials is how many frames are measured when none is soon.
-	trials = 21
+	trials = 60
 	// settle is how long the loop is left to come to rest before the first event of a trial. It sleeps
 	// for up to 16.7ms after a background frame, which no display paces.
 	settle = 50 * time.Millisecond
@@ -51,6 +52,17 @@ var (
 	result error
 	took   []time.Duration
 )
+
+// afterGap calls f once the gap is over. It does not use a timer: on macOS, the timers of a process
+// with no visible window can be late by more than what is measured.
+func afterGap(f func()) {
+	start := time.Now()
+	go func() {
+		for time.Since(start) < gap {
+		}
+		f()
+	}()
+}
 
 func TestMain(m *testing.M) {
 	result = run()
@@ -68,10 +80,11 @@ func run() error {
 		ggwd.RequestBackgroundFrame()
 	}
 	var first time.Time // when the first event of the trial came
+	late := 0           // how many requests came too late to measure
 	deadline := time.Now().Add(20 * time.Second)
 	return ggwd.Run(ggwd.HandlerFunc(func(ev ggwd.Event) error {
 		if time.Now().After(deadline) {
-			return errors.New("the trials did not end in 20s")
+			return fmt.Errorf("the trials did not end in 20s: %d requests came too late, the other frames took %v", late, took)
 		}
 		switch ev.(type) {
 		case ggwd.StartEvent:
@@ -83,9 +96,9 @@ func run() error {
 		case ggwd.WakeEvent:
 			if first.IsZero() {
 				first = time.Now()
-				time.AfterFunc(gap, ggwd.Wake)
+				afterGap(ggwd.Wake)
 			} else {
-				time.AfterFunc(gap, request)
+				afterGap(request)
 			}
 		case ggwd.BackgroundFrameEvent:
 			at := <-requested
@@ -95,6 +108,8 @@ func run() error {
 				if took[len(took)-1] < soon || len(took) == trials {
 					return ggwd.Termination
 				}
+			} else {
+				late++
 			}
 			first = time.Time{}
 			time.AfterFunc(settle, ggwd.Wake)
