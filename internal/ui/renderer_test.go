@@ -79,7 +79,7 @@ func TestOccludedPresentPacing(t *testing.T) {
 		r := &renderertest.Fake{Result: renderer.SubmitResult{Occluded: true}}
 		start := time.Now()
 		p := framePacer{lastSwapBufferTime: start, vsyncIgnoredCount: 29}
-		if err := p.flushCommandsAndWait(r, true, 240); err != nil {
+		if err := p.flushCommandsAndWait(r, true, false, 240); err != nil {
 			t.Fatal(err)
 		}
 		if elapsed := time.Since(start); elapsed != time.Second/60 || p.vsyncIgnoredCount != 0 || p.vsyncIgnored {
@@ -88,6 +88,44 @@ func TestOccludedPresentPacing(t *testing.T) {
 		renderertest.CheckCalls(t, r, "Submit")
 		if !r.Calls()[0].Present {
 			t.Error("expected a present")
+		}
+	})
+}
+
+// TestEventPassPacing presents a frame and then runs an iteration that only served events. A frame
+// requested in the sleep of that iteration must still reach the next refresh of a 120 Hz display.
+func TestEventPassPacing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := new(renderertest.Fake)
+		p := framePacer{lastSwapBufferTime: time.Now()}
+		time.Sleep(time.Second / 120)
+		if err := p.flushCommandsAndWait(r, true, false, 120); err != nil {
+			t.Fatal(err)
+		}
+		presented := time.Now()
+		if err := p.flushCommandsAndWait(r, false, true, 120); err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(presented); elapsed > time.Millisecond {
+			t.Errorf("the iteration ended %v after the present, want at most %v", elapsed, time.Millisecond)
+		}
+	})
+}
+
+// TestUnshownFramePacing runs frames that are not presented, as those of a hidden window. Nothing
+// else paces them.
+func TestUnshownFramePacing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := new(renderertest.Fake)
+		start := time.Now()
+		p := framePacer{lastSwapBufferTime: start}
+		for range 6 {
+			if err := p.flushCommandsAndWait(r, false, false, 120); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if elapsed, want := time.Since(start), 6*(time.Second/60); elapsed != want {
+			t.Errorf("6 frames took %v, want %v", elapsed, want)
 		}
 	})
 }

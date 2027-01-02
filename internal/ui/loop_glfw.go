@@ -452,6 +452,7 @@ func (u *UserInterface) loopFrames(start func() error) (err error) {
 // pumpEvents must be called from the main thread.
 func (u *UserInterface) pumpEvents() error {
 	u.pollingEvents = true
+	u.waitedEvents = false
 	defer func() {
 		u.pollingEvents = false
 	}()
@@ -499,6 +500,7 @@ func (u *UserInterface) pumpEvents() error {
 	}
 	// A call on its way here sees waitingEvents and wakes the wait, or is seen here. So is an event
 	// queued since the last dispatch, as by a callback while a frame was drawn.
+	u.waitedEvents = true
 	u.waitingEvents.Store(true)
 	defer u.waitingEvents.Store(false)
 	if u.pendingCalls.Load() > 0 || u.hasQueuedEvents() {
@@ -802,6 +804,7 @@ func (u *UserInterface) updateFrame() error {
 
 	// A background frame runs whatever the windows are doing, before their frames, which may show
 	// what it drew.
+	ranFrame := u.backgroundFrame.Load()
 	if err := u.runBackgroundFrame(); err != nil {
 		return err
 	}
@@ -832,6 +835,7 @@ func (u *UserInterface) updateFrame() error {
 		if err != nil {
 			return err
 		}
+		ranFrame = ranFrame || ran
 		if ran && f.present {
 			f.presented = true
 			needsSwapBuffers = true
@@ -852,7 +856,7 @@ func (u *UserInterface) updateFrame() error {
 			return callErr
 		}
 	}
-	if err := u.pacer.flushCommandsAndWait(u.renderer, needsSwapBuffers, refreshRate); err != nil {
+	if err := u.pacer.flushCommandsAndWait(u.renderer, needsSwapBuffers, u.waitedEvents && !ranFrame, refreshRate); err != nil {
 		return err
 	}
 
